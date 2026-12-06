@@ -26,6 +26,7 @@ import { chaveDoPeriodo, parametrosDoPeriodo, rotuloDoPeriodo } from '../api/per
 import type { AuditEntry, EquityPoint, PortfolioSummary, RiskEvent } from '../api/types'
 import { CompositionBar, DonutChart, TimeSeriesChart } from '../components/Charts'
 import { SeletorDePeriodo, usePeriodo } from '../components/Periodo'
+import { PulsoDoMotor } from '../components/PulsoDoMotor'
 import {
   Card,
   CircuitBreakerBanner,
@@ -193,6 +194,11 @@ export default function Dashboard({ feed }: { feed: ItemDoFeed[] }) {
               : 'desde a meia-noite'
           }
         />
+      </div>
+
+      {/* "Sem entrada que pague as taxas" ou defeito? (CRYP-102) */}
+      <div style={{ marginBottom: 14 }}>
+        <PulsoDoMotor />
       </div>
 
       <div className="grid grid-2" style={{ marginBottom: 14 }}>
