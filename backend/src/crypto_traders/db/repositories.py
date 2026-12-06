@@ -19,7 +19,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from ..domain import models as dm
-from ..domain.enums import OrderStatus, RiskEventType, TradeOrigin
+from ..domain.enums import (
+    OrderStatus,
+    RiskDecision,
+    RiskEventType,
+    SignalDirection,
+    TradeOrigin,
+)
 from ..logging_setup import get_logger
 from . import models as orm
 
@@ -453,6 +459,139 @@ class RadarRepository:
         )
         linhas = list((await self._session.execute(stmt)).scalars().all())
         return list(reversed(linhas[:limit])), len(linhas) > limit
+
+    # --- "E se tivesse comprado?" e silencios (CRYP-103) -------------------
+    async def evaluations_with_result(
+        self,
+        results: tuple[str, ...],
+        timeframe: str,
+        inicio: datetime,
+        fim: datetime,
+        symbol: str | None = None,
+        strategy: str | None = None,
+        limit: int = 5000,
+    ) -> tuple[list[orm.StrategyEvaluation], bool]:
+        """Avaliacoes com um dos `results`, por instante do candle, as mais NOVAS primeiro."""
+        modelo = orm.StrategyEvaluation
+        stmt = (
+            select(modelo)
+            .where(
+                modelo.result.in_(results),
+                modelo.timeframe == timeframe,
+                *self._filtros(modelo.candle_time, inicio, fim, modelo, symbol, strategy),
+            )
+            .order_by(modelo.candle_time.desc(), modelo.symbol, modelo.strategy)
+            .limit(limit + 1)
+        )
+        linhas = list((await self._session.execute(stmt)).scalars().all())
+        return linhas[:limit], len(linhas) > limit
+
+    async def rejected_buy_signals(
+        self,
+        timeframe: str,
+        inicio: datetime,
+        fim: datetime,
+        symbol: str | None = None,
+        strategy: str | None = None,
+        limit: int = 5000,
+    ) -> tuple[list[tuple[orm.Signal, list, datetime | None]], bool]:
+        """Sinais de COMPRA que o Risco rejeitou no periodo, os mais novos primeiro.
+
+        Cada um com os motivos e o `candle_time` da avaliacao que o gerou (None
+        para sinal anterior ao registro das avaliacoes).
+        """
+        sinal, evento, avaliacao = orm.Signal, orm.RiskEvent, orm.StrategyEvaluation
+        stmt = (
+            select(sinal, evento.reasons, avaliacao.candle_time)
+            .join(evento, evento.signal_id == sinal.id)
+            .outerjoin(avaliacao, avaliacao.signal_id == sinal.id)
+            .where(
+                evento.event_type == str(RiskEventType.SIGNAL_EVALUATED),
+                evento.decision == str(RiskDecision.REJECTED),
+                sinal.direction == str(SignalDirection.LONG),
+                sinal.timeframe == timeframe,
+                *self._filtros(sinal.created_at, inicio, fim, sinal, symbol, strategy),
+            )
+            .order_by(sinal.created_at.desc())
+            .limit(limit + 1)
+        )
+        linhas = [(s, list(r or []), t) for s, r, t in (await self._session.execute(stmt)).all()]
+        return linhas[:limit], len(linhas) > limit
+
+    async def candles_between(
+        self, symbol: str, timeframe: str, desde: datetime, ate: datetime
+    ) -> list[orm.Candle]:
+        """Candles do par com `desde <= open_time <= ate`, em ordem cronologica."""
+        stmt = (
+            select(orm.Candle)
+            .where(
+                orm.Candle.symbol == symbol,
+                orm.Candle.timeframe == timeframe,
+                orm.Candle.open_time >= desde,
+                orm.Candle.open_time <= ate,
+            )
+            .order_by(orm.Candle.open_time)
+        )
+        return list((await self._session.execute(stmt)).scalars().all())
+
+    async def candle_times(self, timeframe: str, inicio: datetime, fim: datetime) -> list[datetime]:
+        """Os `open_time` distintos (qualquer par) no timeframe, em ordem.
+
+        Uma coluna por instante, nao por par: 366 linhas por ano em 1d, ~35 mil
+        em 15m.
+        """
+        coluna = orm.Candle.open_time
+        stmt = (
+            select(coluna)
+            .where(orm.Candle.timeframe == timeframe, coluna >= inicio, coluna <= fim)
+            .distinct()
+            .order_by(coluna)
+        )
+        return list((await self._session.execute(stmt)).scalars().all())
+
+    async def candle_time_before(self, timeframe: str, antes: datetime) -> datetime | None:
+        """O `open_time` mais novo antes de `antes`: o vizinho do primeiro do periodo."""
+        stmt = select(func.max(orm.Candle.open_time)).where(
+            orm.Candle.timeframe == timeframe, orm.Candle.open_time < antes
+        )
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+
+    async def evaluated_candle_times(
+        self, timeframe: str, inicio: datetime, fim: datetime
+    ) -> list[datetime]:
+        """Os `candle_time` distintos que alguma estrategia avaliou no periodo."""
+        coluna = orm.StrategyEvaluation.candle_time
+        stmt = (
+            select(coluna)
+            .where(orm.StrategyEvaluation.timeframe == timeframe, coluna >= inicio, coluna <= fim)
+            .distinct()
+        )
+        return list((await self._session.execute(stmt)).scalars().all())
+
+    async def first_evaluated_candle(self, timeframe: str) -> datetime | None:
+        """Desde quando o registro existe no timeframe (o candle avaliado mais velho)."""
+        stmt = select(func.min(orm.StrategyEvaluation.candle_time)).where(
+            orm.StrategyEvaluation.timeframe == timeframe
+        )
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+
+    async def circuit_breaker_events(self, inicio: datetime, fim: datetime) -> list[orm.RiskEvent]:
+        """Circuit breaker armado e rearmado no periodo, do mais novo ao mais velho."""
+        stmt = (
+            select(orm.RiskEvent)
+            .where(
+                orm.RiskEvent.event_type.in_(
+                    (
+                        str(RiskEventType.CIRCUIT_BREAKER_TRIPPED),
+                        str(RiskEventType.CIRCUIT_BREAKER_RESET),
+                    )
+                ),
+                orm.RiskEvent.created_at >= inicio,
+                orm.RiskEvent.created_at <= fim,
+            )
+            .order_by(orm.RiskEvent.created_at.desc())
+        )
+        return list((await self._session.execute(stmt)).scalars().all())
 
 
 class RiskEventRepository:

@@ -628,6 +628,24 @@ button.small { padding: 4px 9px; font-size: 12px; }
 .periodo-datas input { padding: 4px 8px; font-size: 12px; }
 .periodo-erro { flex-basis: 100%; text-align: right; font-size: 12px; color: var(--negative); }
 
+/* Tela Radar (CRYP-103) -------------------------------------------------- */
+.chart-marca { white-space: normal; max-width: 320px; margin-top: 4px; }
+.radar-celula {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  width: 100%;
+  min-width: 150px;
+  padding: 6px 8px;
+  text-align: left;
+  font-size: 12px;
+  background: transparent;
+  border: 1px solid transparent;
+}
+.radar-celula.selecionada { border-color: var(--accent); background: var(--bg-subtle); }
+.radar-defasada { opacity: 0.6; }
+
 @media (max-width: 860px) {
   .app { grid-template-columns: 1fr; }
   .sidebar {

@@ -1,7 +1,8 @@
 # Radar — o registro das avaliações e as rotas de leitura
 
 > CRYP-101 (06/12/2026). Base do card "pulso do motor" no Dashboard (CRYP-102), da tela
-> Radar (CRYP-103) e do alerta de silêncio (CRYP-104).
+> Radar (CRYP-103) e do alerta de silêncio (CRYP-104). CRYP-103 acrescentou `/radar/e-se`,
+> `/radar/silencios` e a tela.
 
 ## Por quê
 
@@ -153,3 +154,81 @@ Resposta: `{symbol, timeframe, inicio, fim, truncado, avaliacoes: [Avaliacao], c
 [{open_time, open, high, low, close}]}`, em ordem cronológica. Acima de `limite` vêm os mais
 novos e `truncado` é `true`. `indicators.preco_gatilho` (MA e MACD) é o preço que dispararia o
 gatilho no próximo candle — a linha de gatilho do gráfico.
+
+### `GET /api/radar/e-se` — "E se tivesse comprado?" (CRYP-103)
+
+**Decisão do Paulo (06/12/2026).** Entram três tipos de entrada recusada, cada um no seu
+grupo: o gatilho de compra tocado e recusado pelo piso de janela (`janela_estreita`), o
+sinal de **compra** rejeitado pelo Risco (`risco`) e as avaliações `perto` (`perto`: ali o
+gatilho **não** disparou; o grupo fica à parte para não misturar recusa com quase-gatilho).
+A saída segue a regra do backtest: stop e alvo do Risco, com teto em candles.
+
+Como cada entrada é simulada (`crypto_traders/radar.py`, `simular_entrada`):
+
+- **Entrada:** no fechamento do candle do gatilho (a convenção do backtest), mais o
+  deslizamento; o custo por unidade inclui a taxa de compra. Sinal rejeitado sem avaliação
+  (anterior ao registro) usa o candle mais novo já fechado na hora do sinal.
+- **Saída:** `backtest.protecao.saida_de_protecao`, a regra única dos dois motores de
+  backtest, com as folgas calibradas; stop e alvo saem do custo por unidade
+  (`RiskSettings.stop_loss_pct` e `take_profit_pct`, os vigentes). Sem disparo em
+  `horizonte` candles, vende no fechamento do último (`teto`).
+- **Custos:** `TradingSettings.paper_fee_pct` e `paper_slippage_pct` (os do paper trading,
+  no banco), nas duas pontas.
+- **Em aberto:** com menos candles que o horizonte e nenhum disparo, `em_aberto`, com o
+  resultado até o último fechamento; sem nenhum candle depois do gatilho, `sem_candles`.
+
+Parâmetros: `days` (padrão 30), `start`, `end`, `timeframe` (padrão: o configurado),
+`symbol`, `strategy`, `horizonte` (padrão **30** candles, até 365), `limite` (entradas na
+lista, padrão 500, máximo 5000). Recorte pelo instante do candle do gatilho (no sinal
+rejeitado, pelo instante do sinal). Simula até as 5000 mais novas de cada fonte.
+
+| Campo | O que é |
+|---|---|
+| `inicio`, `fim`, `timeframe`, `symbol`, `strategy` | o recorte |
+| `premissas` | `{taxa, deslizamento, stop, alvo, horizonte}`, em fração (0.001 = 0,1%) |
+| `grupos` | `[{grupo, rotulo, total, encerradas, em_aberto, sem_candles, positivas, negativas, por_saida: {stop, alvo, teto}, media_pct, media_em_aberto_pct, melhor_pct, pior_pct}]`, sempre os três, na ordem `janela_estreita`, `risco`, `perto`; médias, melhor e pior só das encerradas |
+| `entradas` | `[{grupo, symbol, strategy, candle_time, preco_gatilho, preco_entrada, preco_saida, saida, candle_saida, candles, resultado_pct, motivo}]`, as mais novas primeiro; preços como string; `saida` = `stop`, `alvo`, `teto`, `em_aberto` ou `sem_candles`; `resultado_pct` líquido de taxa e deslizamento; `motivo` = o `detail` da avaliação ou os motivos do Risco |
+| `truncado` | havia mais entradas que `limite` (ou que o teto de 5000 por fonte) |
+
+### `GET /api/radar/silencios` — histórico de silêncios e alertas (CRYP-103)
+
+**Decisão do Paulo (06/12/2026):** derivado do próprio registro agora; o alerta de
+silêncio (CRYP-104) reaproveita a regra e acrescenta os alertas que mandar.
+
+- `dado`: candles que deviam ter fechado e **nenhum par** gravou (`open_time` faltando
+  entre dois gravados, ou depois do último): o coletor parou ou o sistema estava
+  desligado. Um buraco antes do primeiro candle conhecido não é medido.
+- `motor`: candle gravado que **nenhuma estratégia** avaliou, contado só a partir do
+  primeiro candle avaliado (`registro_desde`) — antes dele o registro não existia. Um
+  buraco de dado separa trechos.
+- Folga de chegada: o candle tem até `min(timeframe, 15 min)` depois de fechar para chegar e
+  ser avaliado antes de virar silêncio.
+- Alertas: `risk_events` de circuit breaker armado e rearmado no período.
+
+Parâmetros: `days` (padrão 30), `start`, `end`, `timeframe` (padrão: o configurado).
+
+| Campo | O que é |
+|---|---|
+| `inicio`, `fim`, `timeframe` | o recorte |
+| `registro_desde` | o candle avaliado mais velho no timeframe, ou `null` |
+| `ultimo_candle` | o `open_time` mais novo gravado (qualquer par), ou `null` |
+| `silencios` | `[{tipo, inicio, fim, candles, em_curso}]`, do mais novo ao mais velho; `inicio` = `open_time` do primeiro candle do trecho, `fim` = fechamento do último (no `dado` em curso, o fim do período) |
+| `alertas` | `[{criado_em, tipo, detalhe}]`, do mais novo ao mais velho |
+
+Custo: lê os `open_time` distintos do timeframe no período (um por instante, não por par:
+366 linhas por ano em 1d, ~35 mil em 15m).
+
+## A tela Radar (CRYP-103)
+
+`/radar` no menu lateral, com o período das outras telas (padrão 30 dias). Blocos:
+
+1. **Funil das decisões** (`/radar/funil`): da avaliação à ordem, com as recusas por motivo
+   e os motivos do Risco.
+2. **Matriz par × estratégia** (`/radar/matriz`): o estado de cada célula e o % que falta até
+   o gatilho de compra, com a proximidade em candles típicos; clicar escolhe o par do gráfico.
+3. **Gráfico do par** (`/radar/avaliacoes`): fechamento, médias da estratégia e a linha de
+   gatilho (`indicators.preco_gatilho`), com as avaliações marcadas por resultado e o
+   `detail` (o porquê) no tooltip.
+4. **E se tivesse comprado?** (`/radar/e-se`): os três grupos com as premissas à vista, e as
+   entradas.
+5. **Silêncios e alertas** (`/radar/silencios`).

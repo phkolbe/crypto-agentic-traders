@@ -596,6 +596,9 @@ export function TimeSeriesChart({
 
 export type Serie = { nome: string; cor: string; valores: (number | null)[] }
 
+/** Ponto marcado sobre a primeira serie (ex.: onde o gatilho foi tocado), com o porque. */
+export type MarcaDoGrafico = { indice: number; cor: string; rotulo: string; detalhe: string }
+
 /** Limites do eixo Y com folga, incluindo o zero quando pedido. */
 function limitesY(valores: number[], incluirZero: boolean): { min: number; max: number } {
   const finitos = valores.filter(Number.isFinite)
@@ -660,6 +663,7 @@ export function MultiSeriesChart({
   formatValue,
   formatY,
   minTickGap = 40,
+  marcas = [],
 }: {
   instantes: string[]
   series: Serie[]
@@ -670,6 +674,8 @@ export function MultiSeriesChart({
   formatValue: (value: number) => string
   formatY?: (value: number) => string
   minTickGap?: number
+  /** Pontos marcados sobre a primeira serie; o tooltip mostra rotulo e detalhe. */
+  marcas?: MarcaDoGrafico[]
 }) {
   const [ref, largura] = useLarguraMedida()
   const [ativo, setAtivo] = useState<number | null>(null)
@@ -747,7 +753,10 @@ export function MultiSeriesChart({
         width={largura}
         height={height}
         role="img"
-        aria-label={series.map((s) => `${s.nome}: ${resumoDaSerie(s.valores, formatValue)}`).join('; ')}
+        aria-label={
+          series.map((s) => `${s.nome}: ${resumoDaSerie(s.valores, formatValue)}`).join('; ') +
+          (marcas.length ? `; ${marcas.length} ponto(s) marcado(s)` : '')
+        }
         onMouseMove={aoMover}
         onMouseLeave={() => setAtivo(null)}
         style={{ display: 'block', overflow: 'visible' }}
@@ -808,6 +817,22 @@ export function MultiSeriesChart({
           )),
         )}
 
+        {marcas.map((m) => {
+          const valor = series[0]?.valores[m.indice]
+          const y = valor === null || valor === undefined ? margem.top + 6 : escalaY(valor)
+          return (
+            <circle
+              key={`m-${m.indice}-${m.rotulo}`}
+              cx={escalaX(m.indice)}
+              cy={y}
+              r={5}
+              fill="var(--bg-elevated)"
+              stroke={m.cor}
+              strokeWidth={2.5}
+            />
+          )
+        })}
+
         {ativo !== null && (
           <line
             x1={escalaX(ativo)}
@@ -849,6 +874,14 @@ export function MultiSeriesChart({
               <span className="faint">{s.nome}</span>
             </div>
           ))}
+          {marcas
+            .filter((m) => m.indice === ativo)
+            .map((m) => (
+              <div key={m.rotulo} className="chart-marca">
+                <span className="dot" style={{ background: m.cor }} /> <strong>{m.rotulo}</strong>
+                {m.detalhe && <div className="faint">{m.detalhe}</div>}
+              </div>
+            ))}
         </div>
       )}
     </div>
