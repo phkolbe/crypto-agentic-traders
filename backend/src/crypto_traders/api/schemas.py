@@ -792,3 +792,104 @@ class AvaliacoesParOut(MoneyModel):
     """Havia mais avaliacoes ou candles que o `limite`: vieram os mais novos."""
     avaliacoes: list[AvaliacaoOut]
     candles: list[CandleRadarOut]
+
+
+# ---------------------------------------------------------------------------
+# Radar (CRYP-103): "E se tivesse comprado?" e o historico de silencios.
+# Contrato em `docs/RADAR.md`; as contas estao em `crypto_traders/radar.py`.
+
+
+class PremissasESeOut(BaseModel):
+    """O que a simulacao supoe, em fracao (0.001 = 0,1%)."""
+
+    taxa: float
+    deslizamento: float
+    stop: float
+    alvo: float
+    horizonte: int
+    """Teto em candles depois do candle do gatilho."""
+
+
+class ResumoESeOut(BaseModel):
+    grupo: str
+    """janela_estreita | risco | perto"""
+    rotulo: str
+    total: int
+    encerradas: int
+    em_aberto: int
+    sem_candles: int
+    positivas: int
+    negativas: int
+    por_saida: dict[str, int]
+    """{stop, alvo, teto}: como as encerradas sairam."""
+    media_pct: float | None
+    """Media do resultado liquido das encerradas, em %."""
+    media_em_aberto_pct: float | None
+    melhor_pct: float | None
+    pior_pct: float | None
+
+
+class EntradaESeOut(MoneyModel):
+    grupo: str
+    symbol: str
+    strategy: str
+    candle_time: AwareDatetime
+    """`open_time` do candle do gatilho; a compra seria no fechamento dele."""
+    preco_gatilho: Decimal
+    """O fechamento do candle do gatilho (sem deslizamento)."""
+    preco_entrada: Decimal
+    preco_saida: Decimal | None
+    saida: str
+    """stop | alvo | teto | em_aberto | sem_candles"""
+    candle_saida: AwareDatetime | None
+    candles: int
+    resultado_pct: float | None
+    """Liquido das taxas e do deslizamento, em % do custo."""
+    motivo: str | None
+    """Por que nao comprou: o detalhe da avaliacao ou os motivos do Risco."""
+
+
+class ESeOut(BaseModel):
+    """O resultado, apos as taxas, das entradas recusadas no periodo."""
+
+    inicio: AwareDatetime
+    fim: AwareDatetime
+    timeframe: str
+    symbol: str | None
+    strategy: str | None
+    premissas: PremissasESeOut
+    grupos: list[ResumoESeOut]
+    entradas: list[EntradaESeOut]
+    """As mais novas primeiro, ate `limite`."""
+    truncado: bool
+    """Havia mais entradas que o teto da consulta ou que `limite`."""
+
+
+class SilencioOut(BaseModel):
+    tipo: str
+    """dado (candle que nao chegou) | motor (candle que ninguem avaliou)"""
+    inicio: AwareDatetime
+    fim: AwareDatetime
+    candles: int
+    em_curso: bool
+
+
+class AlertaRadarOut(BaseModel):
+    criado_em: AwareDatetime
+    tipo: str
+    """circuit_breaker_tripped | circuit_breaker_reset"""
+    detalhe: str
+
+
+class SilenciosOut(BaseModel):
+    """Trechos sem dado ou sem avaliacao, e os alertas do periodo."""
+
+    inicio: AwareDatetime
+    fim: AwareDatetime
+    timeframe: str
+    registro_desde: AwareDatetime | None
+    """O candle avaliado mais velho: antes dele nao ha como medir o motor."""
+    ultimo_candle: AwareDatetime | None
+    silencios: list[SilencioOut]
+    """Do mais novo ao mais velho."""
+    alertas: list[AlertaRadarOut]

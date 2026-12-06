@@ -793,3 +793,353 @@ class TestRadarNoPostgres:
             )
         assert podadas == 1
         await dispose_engine()
+
+
+# ---------------------------------------------------------------------------
+# CRYP-103: "E se tivesse comprado?" e o historico de silencios
+# ---------------------------------------------------------------------------
+from crypto_traders.backtest.protecao import FOLGAS_PADRAO  # noqa: E402
+from crypto_traders.domain.enums import RiskEventType  # noqa: E402
+from crypto_traders.radar import (  # noqa: E402
+    Premissas,
+    folga_de_chegada,
+    resumir,
+    silencios_de_dado,
+    silencios_de_motor,
+    simular_entrada,
+)
+
+QUINZE = timedelta(minutes=15)
+PREMISSAS = Premissas(
+    taxa=Decimal("0.001"),
+    deslizamento=Decimal("0.0005"),
+    stop=Decimal("0.03"),
+    alvo=Decimal("0.06"),
+    horizonte=5,
+)
+
+
+def _custo(fechamento: str) -> Decimal:
+    return Decimal(fechamento) * Decimal("1.0005") * Decimal("1.001")
+
+
+def _liquido_pct(bruto: Decimal, custo: Decimal) -> float:
+    return float((bruto * Decimal("0.9995") * Decimal("0.999") / custo - 1) * 100)
+
+
+def _iso(instante: datetime) -> str:
+    return instante.isoformat().replace("+00:00", "Z")
+
+
+class TestSimularEntrada:
+    def test_alvo_preenche_no_nivel_sobre_o_custo_com_taxa(self):
+        seguintes = make_candles([101.0, 103.0, 107.0, 90.0], start=AGORA)
+        d = simular_entrada(Decimal("100"), seguintes, PREMISSAS)
+        alvo = _custo("100") * Decimal("1.06")
+        assert (d.saida, d.candles, d.preco_entrada) == ("alvo", 3, Decimal("100.05"))
+        assert d.candle_saida == seguintes[2].open_time
+        assert d.resultado_pct == pytest.approx(_liquido_pct(alvo, _custo("100")))
+        assert 5.7 < d.resultado_pct < 5.9  # 6% de alvo menos ~0,3% de custos
+
+    def test_stop_com_gap_preenche_na_abertura(self):
+        seguintes = make_candles([10.0, 9.5], start=AGORA)
+        d = simular_entrada(Decimal("10"), seguintes, PREMISSAS)
+        assert (d.saida, d.candles) == ("stop", 2)
+        # Abriu abaixo do stop: vende na abertura (9,5), nao no nivel.
+        assert d.preco_saida == Decimal("9.5") * Decimal("0.9995")
+        assert d.resultado_pct == pytest.approx(_liquido_pct(Decimal("9.5"), _custo("10")))
+
+    def test_teto_vende_no_fechamento_do_ultimo(self):
+        seguintes = make_candles([100.0] * 8, start=AGORA)
+        d = simular_entrada(Decimal("100"), seguintes, PREMISSAS)
+        assert (d.saida, d.candles) == ("teto", 5)
+        # Preco parado: so as taxas e o deslizamento, nas duas pontas.
+        assert d.resultado_pct == pytest.approx(_liquido_pct(Decimal("100"), _custo("100")))
+        assert -0.31 < d.resultado_pct < -0.29
+
+    def test_em_aberto_e_sem_candles(self):
+        aberto = simular_entrada(Decimal("100"), make_candles([102.0], start=AGORA), PREMISSAS)
+        assert (aberto.saida, aberto.candles) == ("em_aberto", 1)
+        assert aberto.resultado_pct > 0
+        vazio = simular_entrada(Decimal("100"), [], PREMISSAS)
+        assert (vazio.saida, vazio.resultado_pct, vazio.preco_saida) == ("sem_candles", None, None)
+
+    def test_mesma_regra_do_backtest(self):
+        """O pavio que nao passa da folga nao vende: a regra e `saida_de_protecao`."""
+        assert PREMISSAS.folgas is FOLGAS_PADRAO
+        stop = _custo("100") * Decimal("0.97")
+        candle = make_candles([100.0], start=AGORA)[0]
+        raso = candle.model_copy(update={"low": stop * (1 - FOLGAS_PADRAO.pavio_stop / 2)})
+        assert simular_entrada(Decimal("100"), [raso], PREMISSAS).saida == "em_aberto"
+        fundo = candle.model_copy(update={"low": stop * (1 - FOLGAS_PADRAO.pavio_stop * 2)})
+        assert simular_entrada(Decimal("100"), [fundo], PREMISSAS).saida == "stop"
+
+    def test_resumo_separa_encerradas_de_em_aberto(self):
+        desfechos = [
+            simular_entrada(
+                Decimal("100"), make_candles([101.0, 103.0, 107.0], start=AGORA), PREMISSAS
+            ),
+            simular_entrada(Decimal("10"), make_candles([10.0, 9.5], start=AGORA), PREMISSAS),
+            simular_entrada(Decimal("100"), make_candles([102.0], start=AGORA), PREMISSAS),
+            simular_entrada(Decimal("100"), [], PREMISSAS),
+        ]
+        r = resumir(desfechos)
+        assert (r.total, r.encerradas, r.em_aberto, r.sem_candles) == (4, 2, 1, 1)
+        assert (r.positivas, r.negativas) == (1, 1)
+        assert r.por_saida == {"stop": 1, "alvo": 1, "teto": 0}
+        assert r.media_pct == pytest.approx(
+            (desfechos[0].resultado_pct + desfechos[1].resultado_pct) / 2
+        )
+        assert r.melhor_pct == desfechos[0].resultado_pct
+        assert r.media_em_aberto_pct == desfechos[2].resultado_pct
+
+
+class TestSilencios:
+    T0 = datetime(2026, 12, 1, tzinfo=UTC)
+
+    def _t(self, *indices: int) -> list[datetime]:
+        return [self.T0 + QUINZE * i for i in indices]
+
+    def test_buraco_entre_candles_e_rabo_ate_agora(self):
+        tempos = self._t(0, 1, 2, 5, 6)
+        fim = self.T0 + QUINZE * 10
+        s = silencios_de_dado(tempos, QUINZE, self.T0, fim)
+        assert [(x.inicio, x.fim, x.candles, x.em_curso) for x in s] == [
+            (self.T0 + QUINZE * 3, self.T0 + QUINZE * 5, 2, False),
+            # Esperados 7 e 8 (fecharam ate 2h15 + folga); o 9 ainda esta na folga.
+            (self.T0 + QUINZE * 7, fim, 2, True),
+        ]
+
+    def test_candle_dentro_da_folga_nao_e_silencio(self):
+        tempos = self._t(0, 1)
+        # O candle 2 fechou em T0 + 45 min; a folga de 15 min ainda nao passou.
+        fim = self.T0 + QUINZE * 3 + folga_de_chegada(QUINZE) - timedelta(seconds=1)
+        assert silencios_de_dado(tempos, QUINZE, self.T0, fim) == []
+        assert folga_de_chegada(timedelta(days=1)) == timedelta(minutes=15)
+        assert folga_de_chegada(timedelta(minutes=1)) == timedelta(minutes=1)
+
+    def test_motor_so_conta_depois_do_registro_e_quebra_no_buraco(self):
+        tempos = self._t(0, 1, 2, 3, 4, 7, 8, 9)
+        avaliados = set(self._t(2, 3))
+        fim = self.T0 + QUINZE * 20
+        s = silencios_de_motor(tempos, avaliados, QUINZE, self.T0 + QUINZE * 2, fim)
+        assert [(x.inicio, x.fim, x.candles, x.em_curso) for x in s] == [
+            (self.T0 + QUINZE * 4, self.T0 + QUINZE * 5, 1, False),
+            (self.T0 + QUINZE * 7, self.T0 + QUINZE * 10, 3, True),
+        ]
+        # Antes do registro existir nada e "motor parado".
+        assert silencios_de_motor(tempos, set(), QUINZE, None, fim) == []
+
+
+@pytest.fixture
+async def recusas(settings):
+    """Tres tipos de entrada recusada, com candles depois: janela estreita, Risco e perto."""
+    base = (AGORA - timedelta(hours=10)).replace(minute=0, second=0, microsecond=0)
+    sol = make_candles(
+        [100.0, 100.0, 100.0, 101.0, 103.0, 107.0, 106.0], symbol="SOL/USDT", start=base
+    )
+    xrp = make_candles([10.0, 10.0, 10.0, 9.5], symbol="XRP/USDT", start=base)
+    # Sinal de compra rejeitado, sem avaliacao (anterior ao registro): o candle
+    # do gatilho e o ultimo fechado antes dele (o de indice 1).
+    rejeitado = Signal(
+        created_at=base + QUINZE * 2 + timedelta(minutes=1),
+        exchange=ExchangeName.BINANCE,
+        symbol="XRP/USDT",
+        timeframe="15m",
+        strategy="rsi_reversion",
+        direction=SignalDirection.LONG,
+        confidence=0.6,
+        reason="RSI saiu da sobrevenda",
+        reference_price=Decimal("10"),
+    )
+    # Venda rejeitada: nao e entrada recusada.
+    venda = Signal(
+        created_at=base + QUINZE * 2 + timedelta(minutes=2),
+        exchange=ExchangeName.BINANCE,
+        symbol="XRP/USDT",
+        timeframe="15m",
+        strategy="ma_crossover",
+        direction=SignalDirection.FLAT,
+        confidence=0.6,
+        reason="MA cruzou para baixo",
+        reference_price=Decimal("10"),
+    )
+    async with session_scope(settings) as session:
+        await CandleRepository(session).upsert_many(sol + xrp)
+        await StrategyEvaluationRepository(session).save_many(
+            [
+                _linha("SOL/USDT", "ma_crossover", base + QUINZE * 2, "janela_estreita"),
+                _linha("SOL/USDT", "ma_crossover", base + QUINZE * 5, "perto", proximity=0.5),
+                _linha("SOL/USDT", "ma_crossover", base + QUINZE * 6, "perto", proximity=0.4),
+                # Nao entra: nao e recusa.
+                _linha("SOL/USDT", "ma_crossover", base + QUINZE * 3, "sem_gatilho"),
+            ]
+        )
+        for sinal in (rejeitado, venda):
+            await SignalRepository(session).save(sinal)
+            await RiskEventRepository(session).save_assessment(
+                RiskAssessment(
+                    created_at=sinal.created_at + timedelta(seconds=5),
+                    signal_id=sinal.id,
+                    decision=RiskDecision.REJECTED,
+                    reasons=["XRP/USDT fora da whitelist"],
+                    snapshot={"symbol": "XRP/USDT"},
+                )
+            )
+    return {"base": base}
+
+
+class TestRotaESe:
+    async def test_tres_grupos_com_premissas_do_banco(self, client, recusas):
+        corpo = (await client.get("/api/radar/e-se", params={"days": 1})).json()
+        assert corpo["premissas"] == {
+            "taxa": 0.001, "deslizamento": 0.0005, "stop": 0.03, "alvo": 0.06, "horizonte": 30,
+        }
+        grupos = {g["grupo"]: g for g in corpo["grupos"]}
+        assert list(grupos) == ["janela_estreita", "risco", "perto"]
+
+        janela = grupos["janela_estreita"]
+        assert (janela["total"], janela["encerradas"], janela["por_saida"]["alvo"]) == (1, 1, 1)
+        alvo = _custo("100") * Decimal("1.06")
+        assert janela["media_pct"] == pytest.approx(_liquido_pct(alvo, _custo("100")))
+
+        risco = grupos["risco"]
+        assert (risco["total"], risco["por_saida"]["stop"], risco["negativas"]) == (1, 1, 1)
+
+        perto = grupos["perto"]
+        assert (perto["total"], perto["em_aberto"], perto["sem_candles"]) == (2, 1, 1)
+
+        entradas = corpo["entradas"]
+        assert [e["grupo"] for e in entradas] == ["perto", "perto", "janela_estreita", "risco"]
+        sinal = entradas[-1]
+        assert sinal["candle_time"] == _iso(recusas["base"] + QUINZE)
+        assert sinal["motivo"] == "XRP/USDT fora da whitelist"
+        assert isinstance(sinal["preco_entrada"], str)
+        assert Decimal(sinal["preco_gatilho"]) == Decimal("10")
+        assert sinal["saida"] == "stop" and sinal["candles"] == 2
+        assert corpo["truncado"] is False
+
+    async def test_filtros_e_limite(self, client, recusas):
+        so_xrp = (
+            await client.get("/api/radar/e-se", params={"days": 1, "symbol": "XRP/USDT"})
+        ).json()
+        assert [g["total"] for g in so_xrp["grupos"]] == [0, 1, 0]
+        curto = (
+            await client.get("/api/radar/e-se", params={"days": 1, "limite": 1, "horizonte": 1})
+        ).json()
+        assert len(curto["entradas"]) == 1 and curto["truncado"] is True
+        # Horizonte de 1 candle: a janela estreita sai no teto, sem chegar ao alvo.
+        janela = next(g for g in curto["grupos"] if g["grupo"] == "janela_estreita")
+        assert janela["por_saida"] == {"stop": 0, "alvo": 0, "teto": 1}
+
+    async def test_vazio_e_timeframe_invalido(self, client):
+        corpo = (await client.get("/api/radar/e-se")).json()
+        assert [g["total"] for g in corpo["grupos"]] == [0, 0, 0]
+        assert corpo["grupos"][0]["media_pct"] is None
+        resposta = await client.get("/api/radar/e-se", params={"timeframe": "7x"})
+        assert resposta.status_code == 422
+
+
+class TestRotaSilencios:
+    async def test_dado_motor_e_alertas(self, client, settings):
+        base = (AGORA - timedelta(hours=5)).replace(minute=0, second=0, microsecond=0)
+        # Candles 0..5 e 8..9 (6 e 7 nao chegaram); nada depois do 9.
+        candles = [
+            c for i, c in enumerate(make_candles([100.0] * 10, start=base)) if i not in (6, 7)
+        ]
+        async with session_scope(settings) as session:
+            await CandleRepository(session).upsert_many(candles)
+            # O registro comeca no candle 2; o 4 e o 5 ninguem avaliou.
+            await StrategyEvaluationRepository(session).save_many(
+                [
+                    _linha("BTC/USDT", "ma_crossover", base + QUINZE * i, "sem_gatilho")
+                    for i in (2, 3, 8, 9)
+                ]
+            )
+            await RiskEventRepository(session).save_event(
+                RiskEventType.CIRCUIT_BREAKER_TRIPPED, ["perda diaria de 5,2% passou de 5%"]
+            )
+        corpo = (await client.get("/api/radar/silencios", params={"days": 1})).json()
+        assert corpo["registro_desde"] == _iso(base + QUINZE * 2)
+        assert corpo["ultimo_candle"] == _iso(base + QUINZE * 9)
+        s = [(x["tipo"], x["candles"], x["em_curso"]) for x in corpo["silencios"]]
+        # Do mais novo ao mais velho: o rabo sem candle, o buraco 6-7, o motor 4-5.
+        assert s[0][0] == "dado" and s[0][2] is True
+        assert s[1:] == [("dado", 2, False), ("motor", 2, False)]
+        assert corpo["alertas"][0]["tipo"] == "circuit_breaker_tripped"
+        assert "5,2%" in corpo["alertas"][0]["detalhe"]
+
+    async def test_banco_vazio(self, client):
+        corpo = (await client.get("/api/radar/silencios")).json()
+        assert corpo["silencios"] == [] and corpo["alertas"] == []
+        assert corpo["registro_desde"] is None and corpo["ultimo_candle"] is None
+
+
+@pytest.mark.skipif(not POSTGRES_TEST_URL, reason="POSTGRES_TEST_URL nao definida")
+class TestRadarCryp103NoPostgres:
+    async def test_consultas_do_e_se_e_dos_silencios(
+        self, pg  # noqa: F811 (a fixture vem de test_migracoes)
+    ):
+        """Join externo sinal x avaliacao, DISTINCT de instantes e min/max no Postgres."""
+        url, url_app, usuario = pg["dono"], pg["app"], pg["usuario_app"]
+        await _banco_v1(url)
+        assert await _migrar(url, usuario) == 0
+        cfg = Settings(database_url=url_app)
+        await init_db(cfg, migrar=False)
+        base = (AGORA - timedelta(hours=3)).replace(minute=0, second=0, microsecond=0)
+        com_avaliacao = Signal(
+            created_at=base + QUINZE * 3,
+            exchange=ExchangeName.BINANCE,
+            symbol="BTC/USDC",
+            timeframe="15m",
+            strategy="ma_crossover",
+            direction=SignalDirection.LONG,
+            confidence=0.7,
+            reason="MA cruzou",
+            reference_price=Decimal("100"),
+        )
+        sem_avaliacao = com_avaliacao.model_copy(
+            update={"id": "sem-registro", "created_at": base + QUINZE * 4}
+        )
+        async with session_scope(cfg) as session:
+            await CandleRepository(session).upsert_many(
+                make_candles([100.0] * 4, symbol="BTC/USDC", start=base)
+                + make_candles([10.0] * 4, symbol="ETH/USDC", start=base)
+            )
+            await StrategyEvaluationRepository(session).save_many(
+                [
+                    _linha("BTC/USDC", "ma_crossover", base + QUINZE * 2, "sinal",
+                           signal_id=com_avaliacao.id),
+                    _linha("ETH/USDC", "ma_crossover", base + QUINZE * 2, "perto",
+                           proximity=0.3),
+                ]
+            )
+            for sinal in (com_avaliacao, sem_avaliacao):
+                await SignalRepository(session).save(sinal)
+                await RiskEventRepository(session).save_assessment(
+                    RiskAssessment(
+                        signal_id=sinal.id,
+                        decision=RiskDecision.REJECTED,
+                        reasons=["teto de posicoes"],
+                        snapshot={"symbol": "BTC/USDC"},
+                    )
+                )
+        async with session_scope(cfg) as session:
+            radar = RadarRepository(session)
+            inicio, fim = base - timedelta(hours=1), AGORA + timedelta(minutes=1)
+            sinais, cortou = await radar.rejected_buy_signals("15m", inicio, fim)
+            assert cortou is False
+            assert {(s.id, t is not None) for s, _, t in sinais} == {
+                (com_avaliacao.id, True), ("sem-registro", False),
+            }
+            assert sinais[0][1] == ["teto de posicoes"]
+            perto, _ = await radar.evaluations_with_result(("perto",), "15m", inicio, fim)
+            assert [a.symbol for a in perto] == ["ETH/USDC"]
+            tempos = await radar.candle_times("15m", inicio, fim)
+            assert tempos == [base + QUINZE * i for i in range(4)]
+            assert await radar.candle_time_before("15m", base + QUINZE) == base
+            assert await radar.evaluated_candle_times("15m", inicio, fim) == [base + QUINZE * 2]
+            assert await radar.first_evaluated_candle("15m") == base + QUINZE * 2
+            assert len(await radar.candles_between("BTC/USDC", "15m", base, fim)) == 4
+            assert await radar.circuit_breaker_events(inicio, fim) == []
+        await dispose_engine()

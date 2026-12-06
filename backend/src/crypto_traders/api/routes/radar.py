@@ -10,7 +10,11 @@ motor" (CRYP-102) e a tela Radar (CRYP-103) consomem:
 - `GET /api/radar/funil` -- do candle avaliado a ordem executada, no periodo;
 - `GET /api/radar/matriz` -- a ultima avaliacao de cada par x estrategia;
 - `GET /api/radar/avaliacoes` -- as avaliacoes de um par no periodo, com os
-  indicadores e os candles, para o grafico.
+  indicadores e os candles, para o grafico;
+- `GET /api/radar/e-se` -- "E se tivesse comprado?": o resultado, apos as taxas,
+  das entradas recusadas, com os candles seguintes (CRYP-103);
+- `GET /api/radar/silencios` -- trechos sem candle ou sem avaliacao, e os
+  alertas do periodo (CRYP-103; o CRYP-104 acrescenta o alerta de silencio).
 
 Periodo como nas outras telas (`frontend/src/api/periodo.ts`): `days` ate agora
 ou `start`/`end` em ISO-8601, no maximo 1 ano, com 422 para janela invertida ou
@@ -23,28 +27,48 @@ So leitura; o portao de acesso vale como para qualquer rota.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import bisect
+from collections import defaultdict
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from types import SimpleNamespace
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...analise import resumo_de_risco
 from ...db.repositories import RadarRepository
+from ...exchanges.base import timeframe_seconds
+from ...radar import (
+    GRUPOS_E_SE,
+    Premissas,
+    resumir,
+    silencios_de_dado,
+    silencios_de_motor,
+    simular_entrada,
+)
 from ...strategies import Resultado
 from ..deps import db_session, settings_dep
 from ..schemas import (
+    AlertaRadarOut,
     AvaliacaoOut,
     AvaliacoesParOut,
     CandleRadarOut,
     ContagemRiscoOut,
     ContagensRadarOut,
+    EntradaESeOut,
+    ESeOut,
     EtapaFunilOut,
     FunilOut,
     GrupoResultadoOut,
     MatrizOut,
     MotivoOut,
+    PremissasESeOut,
     PulsoOut,
+    ResumoESeOut,
+    SilencioOut,
+    SilenciosOut,
     UltimoCandleOut,
     UltimoSinalOut,
 )
@@ -326,3 +350,244 @@ async def radar_avaliacoes(
         ],
     )
 
+
+# ---------------------------------------------------------------------------
+# "E se tivesse comprado?" (CRYP-103)
+# ---------------------------------------------------------------------------
+#: Rotulos dos grupos, na ordem da tela.
+ROTULOS_E_SE = {
+    "janela_estreita": "Gatilho tocado, recusado pela janela",
+    "risco": "Sinal de compra rejeitado pelo Risco",
+    "perto": "Perto do gatilho (não disparou)",
+}
+
+#: Teto de entradas simuladas por consulta, de cada fonte (as mais novas).
+TETO_E_SE = 5000
+
+
+@dataclass
+class _Candidata:
+    grupo: str
+    symbol: str
+    strategy: str
+    gatilho: datetime | None
+    """`open_time` do candle do gatilho; None no sinal anterior ao registro."""
+    instante: datetime
+    motivo: str | None
+    reserva: Decimal | None
+    """Preco a usar se o candle do gatilho nao estiver gravado."""
+
+
+def _passo(timeframe: str) -> timedelta:
+    try:
+        return timedelta(seconds=timeframe_seconds(timeframe))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f"timeframe desconhecido: {timeframe}") from exc
+
+
+def _candle_do_sinal(tempos: list[datetime], criado: datetime, passo: timedelta) -> datetime | None:
+    """Sinal sem avaliacao (anterior ao registro): o candle mais novo ja fechado na hora."""
+    indice = bisect.bisect_right(tempos, criado - passo) - 1
+    return tempos[indice] if indice >= 0 else None
+
+
+@router.get("/radar/e-se", response_model=ESeOut)
+async def radar_e_se(
+    request: Request,
+    days: int = Query(default=30, ge=1, le=365),
+    start: datetime | None = Query(default=None),
+    end: datetime | None = Query(default=None),
+    timeframe: str | None = Query(default=None, description="Padrao: o timeframe configurado"),
+    symbol: str | None = Query(default=None),
+    strategy: str | None = Query(default=None),
+    horizonte: int = Query(default=30, ge=1, le=365, description="Teto em candles"),
+    limite: int = Query(default=500, ge=1, le=TETO_E_SE, description="Entradas na lista"),
+    session: AsyncSession = Depends(db_session),
+) -> ESeOut:
+    """E se tivesse comprado? O resultado, apos as taxas, das entradas recusadas.
+
+    Entradas: gatilho de compra tocado e recusado pelo piso de janela
+    (`janela_estreita`), sinal de compra rejeitado pelo Risco e, em grupo a
+    parte, as avaliacoes "perto" (decisao do Paulo, 06/12/2026). Compra no
+    fechamento do candle do gatilho; sai no stop ou no alvo do Risco (regra do
+    backtest, com as folgas) ou no fechamento do `horizonte`-esimo candle. Taxa e
+    deslizamento do paper trading nas duas pontas. Recorte pelo instante do
+    candle do gatilho (no sinal rejeitado, pelo instante do sinal).
+    """
+    cfg = settings_dep(request)
+    alvo_tf = timeframe or cfg.trading.timeframe
+    passo = _passo(alvo_tf)
+    inicio, fim = periodo(days, start, end)
+    premissas = Premissas(
+        taxa=cfg.trading.paper_fee_pct,
+        deslizamento=cfg.trading.paper_slippage_pct,
+        stop=Decimal(str(cfg.risk.stop_loss_pct)),
+        alvo=Decimal(str(cfg.risk.take_profit_pct)),
+        horizonte=horizonte,
+    )
+    radar = RadarRepository(session)
+
+    avaliacoes, cortou_avaliacoes = await radar.evaluations_with_result(
+        (str(Resultado.JANELA_ESTREITA), str(Resultado.PERTO)),
+        alvo_tf,
+        inicio,
+        fim,
+        symbol,
+        strategy,
+        TETO_E_SE,
+    )
+    sinais, cortou_sinais = await radar.rejected_buy_signals(
+        alvo_tf, inicio, fim, symbol, strategy, TETO_E_SE
+    )
+    candidatas = [
+        _Candidata(
+            grupo=a.result,
+            symbol=a.symbol,
+            strategy=a.strategy,
+            gatilho=_utc(a.candle_time),
+            instante=_utc(a.candle_time),
+            motivo=a.detail,
+            reserva=_decimal((a.indicators or {}).get("close")),
+        )
+        for a in avaliacoes
+    ] + [
+        _Candidata(
+            grupo="risco",
+            symbol=s.symbol,
+            strategy=s.strategy,
+            gatilho=_utc(candle_time),
+            instante=_utc(s.created_at),
+            motivo="; ".join(str(m) for m in motivos) or None,
+            reserva=s.reference_price,
+        )
+        for s, motivos, candle_time in sinais
+    ]
+
+    # Uma consulta de candles por par: do gatilho mais velho ao teto do mais novo.
+    por_par: dict[str, list[_Candidata]] = defaultdict(list)
+    for candidata in candidatas:
+        por_par[candidata.symbol].append(candidata)
+    simuladas: list[tuple[_Candidata, datetime, Decimal, object]] = []
+    for par, lista in por_par.items():
+        candles = await radar.candles_between(
+            par,
+            alvo_tf,
+            min(c.instante for c in lista) - passo * 2,
+            max(c.instante for c in lista) + passo * (horizonte + 1),
+        )
+        tempos = [_utc(c.open_time) for c in candles]
+        for c in lista:
+            gatilho = c.gatilho or _candle_do_sinal(tempos, c.instante, passo)
+            if gatilho is None:
+                continue
+            indice = bisect.bisect_left(tempos, gatilho)
+            gravado = indice < len(tempos) and tempos[indice] == gatilho
+            fechamento = candles[indice].close if gravado else c.reserva
+            if fechamento is None:
+                continue
+            seguintes = candles[bisect.bisect_right(tempos, gatilho) :]
+            desfecho = simular_entrada(fechamento, seguintes, premissas)
+            simuladas.append((c, gatilho, fechamento, desfecho))
+
+    simuladas.sort(key=lambda s: (s[1], s[0].symbol, s[0].strategy), reverse=True)
+    grupos = [
+        ResumoESeOut(
+            grupo=g,
+            rotulo=ROTULOS_E_SE[g],
+            **asdict(resumir([d for c, _, _, d in simuladas if c.grupo == g])),
+        )
+        for g in GRUPOS_E_SE
+    ]
+    return ESeOut(
+        inicio=inicio,
+        fim=fim,
+        timeframe=alvo_tf,
+        symbol=symbol,
+        strategy=strategy,
+        premissas=PremissasESeOut(
+            taxa=float(premissas.taxa),
+            deslizamento=float(premissas.deslizamento),
+            stop=float(premissas.stop),
+            alvo=float(premissas.alvo),
+            horizonte=horizonte,
+        ),
+        grupos=grupos,
+        entradas=[
+            EntradaESeOut(
+                grupo=c.grupo,
+                symbol=c.symbol,
+                strategy=c.strategy,
+                candle_time=gatilho,
+                preco_gatilho=fechamento,
+                preco_entrada=d.preco_entrada,
+                preco_saida=d.preco_saida,
+                saida=d.saida,
+                candle_saida=_utc(d.candle_saida),
+                candles=d.candles,
+                resultado_pct=d.resultado_pct,
+                motivo=c.motivo,
+            )
+            for c, gatilho, fechamento, d in simuladas[:limite]
+        ],
+        truncado=cortou_avaliacoes or cortou_sinais or len(simuladas) > limite,
+    )
+
+
+def _decimal(valor: object) -> Decimal | None:
+    return Decimal(str(valor)) if isinstance(valor, int | float) else None
+
+
+# ---------------------------------------------------------------------------
+# Historico de silencios e alertas (CRYP-103)
+# ---------------------------------------------------------------------------
+@router.get("/radar/silencios", response_model=SilenciosOut)
+async def radar_silencios(
+    request: Request,
+    days: int = Query(default=30, ge=1, le=365),
+    start: datetime | None = Query(default=None),
+    end: datetime | None = Query(default=None),
+    timeframe: str | None = Query(default=None, description="Padrao: o timeframe configurado"),
+    session: AsyncSession = Depends(db_session),
+) -> SilenciosOut:
+    """Trechos sem candle novo (`dado`) ou sem avaliacao (`motor`), e os alertas.
+
+    Derivado do proprio registro: `dado` sao candles que deviam ter fechado e
+    nenhum par gravou; `motor`, candles gravados que nenhuma estrategia avaliou,
+    contados so depois do primeiro candle avaliado (`registro_desde`). O candle
+    tem ate `min(timeframe, 15 min)` depois do fechamento para chegar e ser
+    avaliado. Alertas: circuit breaker armado e rearmado (o CRYP-104 acrescenta
+    o alerta de silencio).
+    """
+    alvo_tf = timeframe or settings_dep(request).trading.timeframe
+    passo = _passo(alvo_tf)
+    inicio, fim = periodo(days, start, end)
+    radar = RadarRepository(session)
+
+    tempos = [_utc(t) for t in await radar.candle_times(alvo_tf, inicio, fim)]
+    vizinho = _utc(await radar.candle_time_before(alvo_tf, inicio))
+    if vizinho is not None:
+        tempos.insert(0, vizinho)
+    avaliados = {_utc(t) for t in await radar.evaluated_candle_times(alvo_tf, inicio, fim)}
+    desde = _utc(await radar.first_evaluated_candle(alvo_tf))
+
+    silencios = silencios_de_dado(tempos, passo, inicio, fim) + silencios_de_motor(
+        tempos, avaliados, passo, desde, fim
+    )
+    silencios.sort(key=lambda s: s.inicio, reverse=True)
+    eventos = await radar.circuit_breaker_events(inicio, fim)
+    return SilenciosOut(
+        inicio=inicio,
+        fim=fim,
+        timeframe=alvo_tf,
+        registro_desde=desde,
+        ultimo_candle=tempos[-1] if tempos else None,
+        silencios=[SilencioOut(**asdict(s)) for s in silencios],
+        alertas=[
+            AlertaRadarOut(
+                criado_em=_utc(e.created_at),
+                tipo=e.event_type,
+                detalhe="; ".join(str(m) for m in (e.reasons or [])) or e.event_type,
+            )
+            for e in eventos
+        ],
+    )
