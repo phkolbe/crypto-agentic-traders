@@ -86,7 +86,7 @@ import {
   proximidadeEmCandles,
   resultadoPct,
   rotuloDaSaida,
-  type Avaliacao,
+  type Avaliacao as AvaliacaoDaTela,
   type AvaliacoesPar,
   type Matriz,
   type ResumoESe,
@@ -993,7 +993,7 @@ bloco('Radar (CRYP-103): o que falta para o gatilho, a matriz e o grafico do par
 
 {
   // Avaliacao MEDIDA no Docker local em 06/12/2026 (NEAR/USDC, 1d, ma_crossover).
-  const near: Avaliacao = {
+  const near: AvaliacaoDaTela = {
     exchange: 'binance',
     symbol: 'NEAR/USDC',
     timeframe: '1d',
