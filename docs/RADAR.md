@@ -121,6 +121,28 @@ Parâmetros: `days` (padrão **1**), `start`, `end`.
 | `contagens` | Contagens do período |
 | `mais_perto` | da matriz atual, a Avaliacao de menor `proximity` (gatilho de compra), ou `null` |
 
+#### O veredito do card (CRYP-102, decisão do Paulo, 06/12/2026)
+
+O card "Pulso do motor" do Dashboard diz numa frase se o motor está parado ou só sem entrada.
+Período próprio, padrão **24h** (em 1d, a última rodada). As regras moram em
+`frontend/src/api/pulso.ts` e valem na ordem abaixo (a primeira que casar é a mostrada):
+
+| Nível | Quando | Frase |
+|---|---|---|
+| defeito | `ultimo_candle` nulo | "Motor sem dados: nenhum candle 1d gravado" |
+| defeito | agora > fechamento esperado do próximo candle + **folga** | "Motor parado? Nenhum candle novo desde …; o próximo devia ter chegado às …" |
+| defeito | o candle mais novo fechou há mais que a folga e a última avaliação é de candle anterior (ou de outro timeframe) | "Candles chegando, mas o motor não avalia desde …" |
+| neutro | nenhuma avaliação no período | "Radar sem avaliações ainda: a primeira sai no próximo candle fechado" (sem registro) ou "Nenhuma avaliação no período escolhido" |
+| atenção | `erro` ou `janela_recusada` no período | "Motor funcionando com falhas: 2 erros e 1 janela recusada no período" |
+| atenção | todas as avaliações em `aquecendo` | "Motor aquecendo: as estratégias ainda juntam candles" |
+| ok | saiu sinal | "Motor funcionando: N sinais no período" (+ "; o Risco recusou K") |
+| ok | `perto` ou `janela_estreita`, sem sinal | "Motor funcionando, perto de entrar: N avaliações a um candle típico do gatilho" |
+| ok | o resto | "Motor funcionando, sem entrada que valha a pena" |
+
+**Folga** = 5% do timeframe, no mínimo 5 min (1d: 1h12; 4h: 12 min; 1h e 1m: 5 min). O
+candle de 1d fecha à 0h UTC (21h em Brasília): às 22h12 sem candle novo, o card fica vermelho.
+As regras de defeito olham o relógio; as de atenção e ok, o período do card.
+
 ### `GET /api/radar/funil` — o funil das decisões (CRYP-103)
 
 Parâmetros: `days` (padrão **30**), `start`, `end`, `symbol`, `strategy` (os filtros valem
