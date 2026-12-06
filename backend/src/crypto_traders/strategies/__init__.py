@@ -7,14 +7,17 @@ agente muda.
 
 from __future__ import annotations
 
-from .base import MarketFrame, Strategy
+from .base import Diagnostico, LadoDoGatilho, MarketFrame, Resultado, Strategy
 from .builtin import BollingerReversion, MacdTrend, MovingAverageCrossover, RsiReversion
 
 __all__ = [
     "BollingerReversion",
+    "Diagnostico",
+    "LadoDoGatilho",
     "MacdTrend",
     "MarketFrame",
     "MovingAverageCrossover",
+    "Resultado",
     "RsiReversion",
     "Strategy",
     "available_strategies",

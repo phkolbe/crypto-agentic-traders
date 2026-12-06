@@ -93,6 +93,16 @@ const CADENCIA: Campo[] = [
     kind: 'int',
     sufixo: 's',
   },
+  {
+    key: 'radar_retention_days',
+    label: 'Histórico do Radar',
+    help:
+      'Quantos dias guardar as avaliações das estratégias (o que cada uma viu em cada ' +
+      'candle). 366 cobre o período máximo das telas; em timeframe curto o volume cresce ' +
+      '(15m: ~2 milhões de linhas por ano).',
+    kind: 'int',
+    sufixo: 'dias',
+  },
 ]
 
 const DESCOBERTA: Campo[] = [

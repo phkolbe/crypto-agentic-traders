@@ -13,7 +13,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Integer, cast, func, select
+from sqlalchemy import Integer, cast, delete, func, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -210,6 +210,249 @@ class SignalRepository:
             select(orm.Signal).order_by(orm.Signal.created_at.desc()).limit(limit).offset(offset)
         )
         return list((await self._session.execute(stmt)).scalars().all())
+
+
+class StrategyEvaluationRepository:
+    """Escrita e poda do registro do Radar (`strategy_evaluations`, CRYP-101)."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def save_many(self, rows: Sequence[dict[str, Any]]) -> int:
+        """Grava as avaliacoes de um candle; a mesma chave sobrescreve.
+
+        Candle republicado (reconexao, restart do agente) reavalia o mesmo par x
+        estrategia x candle: a avaliacao mais nova vale, e a colisao na chave
+        natural e o caso normal, nao um erro que derrubaria a gravacao.
+        """
+        if not rows:
+            return 0
+        chave = ("candle_time", "exchange", "strategy", "symbol", "timeframe")
+        dialect = self._session.bind.dialect.name if self._session.bind else "sqlite"
+        if dialect == "sqlite":
+            stmt = sqlite_insert(orm.StrategyEvaluation).values(list(rows))
+        else:
+            from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+            stmt = pg_insert(orm.StrategyEvaluation).values(list(rows))
+        colunas = [c.name for c in orm.StrategyEvaluation.__table__.columns if c.name not in chave]
+        stmt = stmt.on_conflict_do_update(
+            index_elements=list(chave),
+            set_={nome: stmt.excluded[nome] for nome in colunas},
+        )
+        result = await self._session.execute(stmt)
+        return result.rowcount or 0
+
+    async def prune(self, older_than: datetime) -> int:
+        """Apaga as avaliacoes de candles anteriores a `older_than` (retencao)."""
+        result = await self._session.execute(
+            delete(orm.StrategyEvaluation).where(orm.StrategyEvaluation.candle_time < older_than)
+        )
+        return result.rowcount or 0
+
+
+#: Status de ordem que contam como "executada" no funil do Radar.
+ORDENS_EXECUTADAS = (str(OrderStatus.FILLED), str(OrderStatus.PARTIALLY_FILLED))
+
+
+class RadarRepository:
+    """Leituras do Radar: avaliacoes, sinais, decisoes de risco e ordens.
+
+    So leitura, e so agregados ou recortes limitados: o registro cresce com
+    pares x estrategias x candles, e nenhuma consulta daqui traz a tabela
+    inteira para o Python.
+    """
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    @staticmethod
+    def _filtros(
+        coluna_tempo: Any,
+        inicio: datetime,
+        fim: datetime,
+        modelo: Any,
+        symbol: str | None,
+        strategy: str | None,
+    ) -> list[Any]:
+        filtros = [coluna_tempo >= inicio, coluna_tempo <= fim]
+        if symbol is not None:
+            filtros.append(modelo.symbol == symbol)
+        if strategy is not None:
+            filtros.append(modelo.strategy == strategy)
+        return filtros
+
+    async def last_evaluation(self) -> orm.StrategyEvaluation | None:
+        stmt = (
+            select(orm.StrategyEvaluation)
+            .order_by(orm.StrategyEvaluation.evaluated_at.desc())
+            .limit(1)
+        )
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+
+    async def last_signal(self) -> orm.Signal | None:
+        stmt = select(orm.Signal).order_by(orm.Signal.created_at.desc()).limit(1)
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+
+    async def last_candle(self, timeframe: str) -> orm.Candle | None:
+        """O candle fechado mais novo gravado no timeframe (qualquer par)."""
+        stmt = (
+            select(orm.Candle)
+            .where(orm.Candle.timeframe == timeframe)
+            .order_by(orm.Candle.open_time.desc())
+            .limit(1)
+        )
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+
+    async def results_by_group(
+        self,
+        inicio: datetime,
+        fim: datetime,
+        symbol: str | None = None,
+        strategy: str | None = None,
+    ) -> list[tuple[str, str, str, int]]:
+        """(symbol, strategy, result, total) das avaliacoes feitas no periodo."""
+        modelo = orm.StrategyEvaluation
+        stmt = (
+            select(modelo.symbol, modelo.strategy, modelo.result, func.count())
+            .where(*self._filtros(modelo.evaluated_at, inicio, fim, modelo, symbol, strategy))
+            .group_by(modelo.symbol, modelo.strategy, modelo.result)
+        )
+        return [
+            (simbolo, estrategia, resultado, int(total))
+            for simbolo, estrategia, resultado, total in (await self._session.execute(stmt)).all()
+        ]
+
+    async def signals_by_direction(
+        self,
+        inicio: datetime,
+        fim: datetime,
+        symbol: str | None = None,
+        strategy: str | None = None,
+    ) -> dict[str, int]:
+        modelo = orm.Signal
+        stmt = (
+            select(modelo.direction, func.count())
+            .where(*self._filtros(modelo.created_at, inicio, fim, modelo, symbol, strategy))
+            .group_by(modelo.direction)
+        )
+        return {d: int(n) for d, n in (await self._session.execute(stmt)).all()}
+
+    async def risk_decisions(
+        self,
+        inicio: datetime,
+        fim: datetime,
+        symbol: str | None = None,
+        strategy: str | None = None,
+    ) -> list[tuple[str | None, list]]:
+        """(decisao, motivos) de cada decisao de risco sobre sinal no periodo.
+
+        Volume de sinais, nao de avaliacoes (dezenas por mes): os motivos sao
+        listas em JSON e a contagem por motivo e feita em Python.
+        """
+        stmt = select(orm.RiskEvent.decision, orm.RiskEvent.reasons).where(
+            orm.RiskEvent.event_type == str(RiskEventType.SIGNAL_EVALUATED),
+            orm.RiskEvent.created_at >= inicio,
+            orm.RiskEvent.created_at <= fim,
+        )
+        if symbol is not None or strategy is not None:
+            stmt = stmt.join(orm.Signal, orm.Signal.id == orm.RiskEvent.signal_id)
+            if symbol is not None:
+                stmt = stmt.where(orm.Signal.symbol == symbol)
+            if strategy is not None:
+                stmt = stmt.where(orm.Signal.strategy == strategy)
+        return [(d, list(r or [])) for d, r in (await self._session.execute(stmt)).all()]
+
+    async def executed_orders(
+        self,
+        inicio: datetime,
+        fim: datetime,
+        symbol: str | None = None,
+        strategy: str | None = None,
+    ) -> dict[str, int]:
+        """Ordens executadas (inteira ou parcial) criadas no periodo, por lado."""
+        modelo = orm.Order
+        stmt = (
+            select(modelo.side, func.count())
+            .where(
+                modelo.status.in_(ORDENS_EXECUTADAS),
+                *self._filtros(modelo.created_at, inicio, fim, modelo, symbol, strategy),
+            )
+            .group_by(modelo.side)
+        )
+        return {lado: int(n) for lado, n in (await self._session.execute(stmt)).all()}
+
+    async def latest_per_pair(self, timeframe: str) -> list[orm.StrategyEvaluation]:
+        """A ultima avaliacao de cada par x estrategia no timeframe (a matriz)."""
+        modelo = orm.StrategyEvaluation
+        ultima = (
+            select(
+                modelo.exchange,
+                modelo.symbol,
+                modelo.strategy,
+                func.max(modelo.candle_time).label("candle_time"),
+            )
+            .where(modelo.timeframe == timeframe)
+            .group_by(modelo.exchange, modelo.symbol, modelo.strategy)
+            .subquery()
+        )
+        stmt = (
+            select(modelo)
+            .join(
+                ultima,
+                (modelo.exchange == ultima.c.exchange)
+                & (modelo.symbol == ultima.c.symbol)
+                & (modelo.strategy == ultima.c.strategy)
+                & (modelo.candle_time == ultima.c.candle_time),
+            )
+            .where(modelo.timeframe == timeframe)
+            .order_by(modelo.symbol, modelo.strategy)
+        )
+        return list((await self._session.execute(stmt)).scalars().all())
+
+    async def for_symbol(
+        self,
+        symbol: str,
+        timeframe: str,
+        inicio: datetime,
+        fim: datetime,
+        strategy: str | None = None,
+        limit: int = 5000,
+    ) -> tuple[list[orm.StrategyEvaluation], bool]:
+        """Avaliacoes de um par no periodo, em ordem cronologica de candle.
+
+        Devolve as `limit` mais NOVAS e se houve corte (verdadeiro = havia mais).
+        """
+        modelo = orm.StrategyEvaluation
+        stmt = select(modelo).where(
+            modelo.symbol == symbol,
+            modelo.timeframe == timeframe,
+            modelo.candle_time >= inicio,
+            modelo.candle_time <= fim,
+        )
+        if strategy is not None:
+            stmt = stmt.where(modelo.strategy == strategy)
+        stmt = stmt.order_by(modelo.candle_time.desc(), modelo.strategy.desc()).limit(limit + 1)
+        linhas = list((await self._session.execute(stmt)).scalars().all())
+        return list(reversed(linhas[:limit])), len(linhas) > limit
+
+    async def candles_for_symbol(
+        self, symbol: str, timeframe: str, inicio: datetime, fim: datetime, limit: int = 5000
+    ) -> tuple[list[orm.Candle], bool]:
+        """Candles do par no periodo (cronologicos), os `limit` mais novos."""
+        stmt = (
+            select(orm.Candle)
+            .where(
+                orm.Candle.symbol == symbol,
+                orm.Candle.timeframe == timeframe,
+                orm.Candle.open_time >= inicio,
+                orm.Candle.open_time <= fim,
+            )
+            .order_by(orm.Candle.open_time.desc())
+            .limit(limit + 1)
+        )
+        linhas = list((await self._session.execute(stmt)).scalars().all())
+        return list(reversed(linhas[:limit])), len(linhas) > limit
 
 
 class RiskEventRepository:

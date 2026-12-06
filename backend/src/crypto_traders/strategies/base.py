@@ -4,6 +4,21 @@ Toda estrategia e um plugin com a mesma interface `evaluate(frame) -> Signal | N
 Isso permite rodar varias em paralelo, comparar performance entre elas e
 adicionar estrategias novas (ML, LLM, arbitragem) sem tocar em nenhum agente.
 
+`diagnose(frame) -> Diagnostico` e a mesma decisao contada por inteiro: alem do
+sinal (quando ha), diz POR QUE nao houve sinal -- aquecendo, sem gatilho, perto
+do gatilho ou janela estreita -- e quanto falta para o gatilho de compra. E o
+que o agente de estrategia grava no registro do Radar (`strategy_evaluations`,
+CRYP-101). `evaluate` e `diagnose(...).signal` sem a medicao da distancia, e e
+por ela que o backtest passa: a decisao e o mesmo codigo, entao o backtest nao
+muda (ver `test_radar_diagnostico.py`, paridade sinal a sinal).
+
+O que e "perto" (decisao do Paulo, 06/12/2026): **um candle tipico basta**. A
+distancia ate o gatilho de COMPRA e comparada com o movimento medio de UM
+candle da propria grandeza, no proprio par e timeframe; perto quando a
+distancia nao passa desse limiar. Cada estrategia diz a sua grandeza (docstring
+de `diagnose` em cada uma, e `docs/RADAR.md`). So a compra conta como "perto": a
+venda so fecha posicao, e sem posicao nunca vira ordem.
+
 Uma estrategia **nunca** decide tamanho de posicao, stop-loss ou take-profit.
 Ela responde apenas "para onde e com quanta convicção" -- o dimensionamento e a
 protecao sao responsabilidade exclusiva do Risk Manager. Assim, uma estrategia
@@ -14,8 +29,11 @@ dessa etapa.
 from __future__ import annotations
 
 import abc
-from dataclasses import dataclass
+import math
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
+from enum import StrEnum
 
 import pandas as pd
 
@@ -172,8 +190,101 @@ class MarketFrame:
         )
 
 
+class Resultado(StrEnum):
+    """O que uma avaliacao de par x estrategia x candle fechado concluiu."""
+
+    AQUECENDO = "aquecendo"
+    """Candles insuficientes para o aquecimento da estrategia (ou indicador NaN)."""
+    SEM_GATILHO = "sem_gatilho"
+    """Avaliou e o gatilho de compra esta longe (ou o proximo gatilho e de venda)."""
+    PERTO = "perto"
+    """Sem sinal, mas um candle tipico basta para o gatilho de compra."""
+    JANELA_ESTREITA = "janela_estreita"
+    """O gatilho de compra disparou e foi recusado por `MIN_WINDOW_WIDTH`."""
+    SINAL = "sinal"
+    """Saiu sinal (compra ou venda); o id dele vai junto no registro."""
+    JANELA_RECUSADA = "janela_recusada"
+    """A janela de candles foi recusada antes de avaliar (hoje: `open_time` repetido)."""
+    ERRO = "erro"
+    """A estrategia levantou excecao ao avaliar."""
+
+
+class LadoDoGatilho(StrEnum):
+    COMPRA = "compra"
+    VENDA = "venda"
+
+
+#: Unidades de `Diagnostico.unidade`.
+UNIDADE_PRECO = "pct_preco"
+"""Variacao do fechamento, em % do fechamento atual (MA e MACD)."""
+UNIDADE_RSI = "pontos_rsi"
+"""Pontos de RSI (0-100)."""
+UNIDADE_PERCENT_B = "percent_b"
+"""Unidades de %B: 1 = a largura inteira entre as bandas."""
+
+
+@dataclass(frozen=True)
+class Distancia:
+    """O que falta ate o proximo gatilho, medido por cada estrategia."""
+
+    gatilho: LadoDoGatilho
+    distancia: float
+    limiar: float | None
+    unidade: str
+    detalhe: str
+    extras: dict[str, float | None] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Diagnostico:
+    """A avaliacao inteira de uma estrategia sobre um candle fechado.
+
+    `distancia` e `limiar` estao na mesma unidade (`unidade`), e a `distancia` e
+    o que falta para o proximo gatilho (`gatilho`): de compra sempre que a
+    estrategia tem um definido, de venda quando a compra so existe depois de
+    uma venda (as medias ja cruzadas para cima, por exemplo). Negativa quando o
+    gatilho dispararia mesmo com o preco andando contra (so nas de cruzamento).
+    `limiar` e o movimento medio de um candle da mesma grandeza.
+    """
+
+    resultado: Resultado
+    signal: Signal | None = None
+    indicadores: dict[str, float | None] = field(default_factory=dict)
+    gatilho: LadoDoGatilho | None = None
+    distancia: float | None = None
+    limiar: float | None = None
+    unidade: str | None = None
+    detalhe: str | None = None
+
+    @property
+    def proximidade(self) -> float | None:
+        """`distancia / limiar` (0 = no gatilho, 1 = na fronteira do "perto").
+
+        So para o gatilho de COMPRA, que e o unico que conta como "perto"; e o
+        numero que ordena "o par x estrategia mais perto do gatilho" entre
+        estrategias de grandezas diferentes. Distancia negativa conta como 0.
+        """
+        if self.gatilho is not LadoDoGatilho.COMPRA:
+            return None
+        if self.distancia is None or self.limiar is None or not self.limiar > 0:
+            return None
+        return max(0.0, self.distancia) / self.limiar
+
+    @classmethod
+    def aquecendo(cls, candles: int, exigidos: int, detalhe: str | None = None) -> Diagnostico:
+        return cls(
+            Resultado.AQUECENDO,
+            detalhe=detalhe or f"{candles} de {exigidos} candles para aquecer",
+        )
+
+
 class Strategy(abc.ABC):
-    """Plugin de estrategia."""
+    """Plugin de estrategia.
+
+    Implementa `diagnose` (as quatro de `builtin.py`) ou so `evaluate` (plugin
+    simples, e os roteiros dos testes): o padrao de cada uma chama a outra, e
+    `__init_subclass__` recusa a classe que nao implementa nenhuma.
+    """
 
     name: str
     description: str = ""
@@ -186,14 +297,96 @@ class Strategy(abc.ABC):
     def __init__(self, **params: object) -> None:
         self.params = params
 
-    @abc.abstractmethod
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        super().__init_subclass__(**kwargs)
+        if cls.evaluate is Strategy.evaluate and cls.diagnose is Strategy.diagnose:
+            raise TypeError(f"{cls.__name__} tem de implementar evaluate ou diagnose")
+
     def evaluate(self, market: MarketFrame) -> Signal | None:
         """Devolve um sinal, ou `None` quando nao ha nada a fazer.
 
         `None` e a resposta mais comum e mais saudavel: nao operar e uma decisao
-        legitima na maioria dos candles.
+        legitima na maioria dos candles. E o caminho do backtest: a mesma
+        decisao de `diagnose`, sem medir a distancia ate o gatilho.
         """
-        ...
+        return self.diagnose(market, medir_distancia=False).signal
+
+    def diagnose(self, market: MarketFrame, *, medir_distancia: bool = True) -> Diagnostico:
+        """A avaliacao inteira: o sinal e, quando nao ha, o porque.
+
+        Este padrao serve a estrategia que so implementa `evaluate`: ela nao
+        sabe dizer distancia, entao o registro fica com "aquecendo", "sinal" ou
+        "sem gatilho". As de `builtin.py` sobrescrevem.
+        """
+        if not self._has_warmup(market):
+            return Diagnostico.aquecendo(market.size, self.min_candles)
+        sinal = self.evaluate(market)
+        if sinal is not None:
+            return self._com_sinal(sinal)
+        return Diagnostico(Resultado.SEM_GATILHO)
+
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _com_sinal(sinal: Signal) -> Diagnostico:
+        return Diagnostico(
+            Resultado.SINAL,
+            signal=sinal,
+            indicadores=dict(sinal.indicators.values),
+            gatilho=(
+                LadoDoGatilho.COMPRA
+                if sinal.direction is SignalDirection.LONG
+                else LadoDoGatilho.VENDA
+            ),
+            distancia=0.0,
+            detalhe=sinal.reason,
+        )
+
+    def _sem_sinal(
+        self,
+        indicadores: dict[str, float | None],
+        medir: Callable[[], Distancia | None] | None,
+    ) -> Diagnostico:
+        """Diagnostico de "nao houve sinal": perto ou sem gatilho.
+
+        `medir` e `None` no caminho do backtest (`evaluate`), e ai nada e
+        calculado. A medicao e protegida: uma falha nela vira "sem gatilho"
+        sem distancia e um aviso no log, e nunca uma excecao -- o calculo da
+        distancia nao pode derrubar a avaliacao que ele so descreve.
+        """
+        if medir is None:
+            return Diagnostico(Resultado.SEM_GATILHO, indicadores=indicadores)
+        try:
+            medida = medir()
+        except Exception as exc:
+            _log.warning("estrategia.distancia_falhou", strategy=self.name, error=str(exc))
+            medida = None
+        if medida is None:
+            return Diagnostico(Resultado.SEM_GATILHO, indicadores=indicadores)
+        diagnostico = Diagnostico(
+            Resultado.SEM_GATILHO,
+            indicadores={**indicadores, **medida.extras},
+            gatilho=medida.gatilho,
+            distancia=_finito(medida.distancia),
+            limiar=_finito(medida.limiar),
+            unidade=medida.unidade,
+            detalhe=medida.detalhe,
+        )
+        proximidade = diagnostico.proximidade
+        if proximidade is not None and proximidade <= 1.0:
+            return replace(diagnostico, resultado=Resultado.PERTO)
+        return diagnostico
+
+    def _janela_estreita(self, indicadores: dict[str, float | None], largura: float) -> Diagnostico:
+        return Diagnostico(
+            Resultado.JANELA_ESTREITA,
+            indicadores={**indicadores, "largura": clean(largura), "piso": self.min_window_width},
+            gatilho=LadoDoGatilho.COMPRA,
+            distancia=0.0,
+            detalhe=(
+                f"gatilho de compra recusado: largura da janela {clean(largura)} abaixo do "
+                f"piso {self.min_window_width}"
+            ),
+        )
 
     # ------------------------------------------------------------------
     def _signal(
@@ -257,3 +450,22 @@ def clean(value: object) -> float | None:
         return None
     number = float(value)
     return None if pd.isna(number) else number
+
+
+def _finito(value: float | None) -> float | None:
+    """NaN e infinito viram `None`: "nao sei medir" nao e distancia."""
+    if value is None:
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def media_do_movimento(series: pd.Series, period: int) -> float:
+    """Movimento medio de UM candle da grandeza: media de `|delta|` nas ultimas barras.
+
+    E o limiar do "perto" das estrategias que leem um oscilador (RSI, %B): o
+    quanto aquele numero costuma andar de um candle para o outro, no proprio
+    par e timeframe. NaN quando nao ha barras validas.
+    """
+    variacao = series.diff().abs().iloc[-period:].dropna()
+    return float(variacao.mean()) if len(variacao) else float("nan")

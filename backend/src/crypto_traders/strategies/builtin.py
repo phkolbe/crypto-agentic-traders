@@ -10,6 +10,27 @@ Todas seguem o mesmo padrao:
 - Emitem `LONG` para abrir/aumentar, `FLAT` para fechar. Nao ha `SHORT`: o MVP
   opera spot, onde vender a descoberto nao existe.
 - Devolvem `None` na maioria das barras -- nao operar e o caso normal.
+
+Cada uma implementa `diagnose` (ver `base.py`): a decisao e a mesma de antes,
+linha a linha, e quando nao ha sinal ela mede o que falta para o gatilho de
+compra. A medicao so roda com `medir_distancia=True` (o agente ao vivo); o
+`evaluate` do backtest nao a calcula.
+
+O "perto" de cada uma (um candle tipico basta; decisao do Paulo, 06/12/2026):
+
+- `ma_crossover`: o fechamento do proximo candle que cruza as medias, em % do
+  fechamento atual, contra `relative_move(close, slow)` em %.
+- `macd_trend`: o fechamento do proximo candle que cruza MACD x sinal e fica
+  acima da EMA de tendencia, em %, contra `relative_move(close, slow)` em %.
+- `rsi_reversion`: `abs(RSI - oversold)` em pontos de RSI, contra a media de
+  `abs(delta RSI)` nos ultimos `period` candles.
+- `bollinger_reversion`: `abs(%B)` em unidades de %B, contra a media de
+  `abs(delta %B)` nos ultimos `period` candles.
+
+Nas duas de cruzamento o fechamento-alvo sai em forma fechada, porque a EMA
+(e a SMA) do proximo candle e linear no proximo fechamento. Quando as medias ja
+estao cruzadas para cima, nao existe compra antes de uma venda: o diagnostico
+mede a distancia ate a VENDA e nunca e "perto".
 """
 
 from __future__ import annotations
@@ -17,7 +38,6 @@ from __future__ import annotations
 import pandas as pd
 
 from ..domain.enums import SignalDirection
-from ..domain.models import Signal
 from ..indicators import (
     bollinger_bands,
     crossed_above,
@@ -28,7 +48,81 @@ from ..indicators import (
     rsi_detail,
     sma,
 )
-from .base import MIN_WINDOW_WIDTH, MarketFrame, Strategy, clean
+from .base import (
+    MIN_WINDOW_WIDTH,
+    UNIDADE_PERCENT_B,
+    UNIDADE_PRECO,
+    UNIDADE_RSI,
+    Diagnostico,
+    Distancia,
+    LadoDoGatilho,
+    MarketFrame,
+    Resultado,
+    Strategy,
+    clean,
+    media_do_movimento,
+)
+
+
+def _alfa(period: int) -> float:
+    """O alpha da `ema` de `indicators.core` (2 / (period + 1))."""
+    return 2.0 / (period + 1.0)
+
+
+def _movimento_tipico_pct(close: pd.Series, period: int) -> float:
+    """Movimento medio de um candle, em % do preco (`relative_move` x 100)."""
+    return 100.0 * float(relative_move(close, period).iloc[-1])
+
+
+def _distancia_de_cruzamento(
+    *,
+    abaixo: bool,
+    alvo: float,
+    fechamento: float,
+    limiar: float,
+    nome: str,
+    piso: float | None = None,
+    nome_piso: str = "",
+) -> Distancia | None:
+    """Distancia em % do fechamento ate o fechamento-alvo do proximo candle.
+
+    `abaixo`: a linha rapida esta abaixo (ou igual) da lenta, entao o proximo
+    gatilho e a COMPRA, que dispara com fechamento acima de `alvo` (e de `piso`,
+    quando ha filtro de tendencia). Senao, o proximo e a VENDA, abaixo de `alvo`.
+    """
+    if not fechamento > 0:
+        return None
+    if abaixo:
+        preco = alvo if piso is None else max(alvo, piso)
+        distancia = 100.0 * (preco / fechamento - 1.0)
+        motivo = (
+            f"o que cruza {nome} para cima"
+            if piso is None or alvo >= piso
+            else f"o que leva o preco acima da {nome_piso}"
+        )
+        return Distancia(
+            gatilho=LadoDoGatilho.COMPRA,
+            distancia=distancia,
+            limiar=limiar,
+            unidade=UNIDADE_PRECO,
+            detalhe=(
+                f"compra se o proximo candle fechar acima de {preco:.8g} ({distancia:+.2f}%), "
+                f"{motivo}; um candle tipico anda {limiar:.2f}%"
+            ),
+            extras={"preco_gatilho": clean(preco)},
+        )
+    distancia = 100.0 * (1.0 - alvo / fechamento)
+    return Distancia(
+        gatilho=LadoDoGatilho.VENDA,
+        distancia=distancia,
+        limiar=limiar,
+        unidade=UNIDADE_PRECO,
+        detalhe=(
+            f"{nome} ja cruzou para cima: a proxima compra so depois de uma venda, que vem "
+            f"se o proximo candle fechar abaixo de {alvo:.8g} ({distancia:.2f}% de queda)"
+        ),
+        extras={"preco_gatilho": clean(alvo)},
+    )
 
 
 class MovingAverageCrossover(Strategy):
@@ -70,9 +164,9 @@ class MovingAverageCrossover(Strategy):
         self.min_window_width = min_window_width
         self.min_candles = slow + 5
 
-    def evaluate(self, market: MarketFrame) -> Signal | None:
+    def diagnose(self, market: MarketFrame, *, medir_distancia: bool = True) -> Diagnostico:
         if not self._has_warmup(market):
-            return None
+            return Diagnostico.aquecendo(market.size, self.min_candles)
 
         close = market.frame["close"]
         average = ema if self.use_ema else sma
@@ -80,7 +174,9 @@ class MovingAverageCrossover(Strategy):
         slow_line = average(close, self.slow)
 
         if pd.isna(fast_line.iloc[-1]) or pd.isna(slow_line.iloc[-1]):
-            return None  # ainda em aquecimento
+            return Diagnostico.aquecendo(
+                market.size, self.min_candles, "medias moveis ainda sem valor (aquecimento)"
+            )
 
         indicators = {
             "ma_fast": clean(fast_line.iloc[-1]),
@@ -100,27 +196,63 @@ class MovingAverageCrossover(Strategy):
                 medida="relative_move",
                 separacao=float(spread),
             ):
-                return None
-            return self._signal(
-                market,
-                SignalDirection.LONG,
-                confidence,
-                f"MA{self.fast} cruzou acima da MA{self.slow} "
-                f"(separacao {spread:.2%})",
-                indicators,
+                return self._janela_estreita(indicators, width)
+            return self._com_sinal(
+                self._signal(
+                    market,
+                    SignalDirection.LONG,
+                    confidence,
+                    f"MA{self.fast} cruzou acima da MA{self.slow} "
+                    f"(separacao {spread:.2%})",
+                    indicators,
+                )
             )
 
         if bool(crossed_below(fast_line, slow_line).iloc[-1]):
-            return self._signal(
-                market,
-                SignalDirection.FLAT,
-                confidence,
-                f"MA{self.fast} cruzou abaixo da MA{self.slow} "
-                f"(separacao {spread:.2%})",
-                indicators,
+            return self._com_sinal(
+                self._signal(
+                    market,
+                    SignalDirection.FLAT,
+                    confidence,
+                    f"MA{self.fast} cruzou abaixo da MA{self.slow} "
+                    f"(separacao {spread:.2%})",
+                    indicators,
+                )
             )
 
-        return None
+        return self._sem_sinal(
+            indicators,
+            (lambda: self._distancia(close, fast_line, slow_line)) if medir_distancia else None,
+        )
+
+    def _distancia(
+        self, close: pd.Series, fast_line: pd.Series, slow_line: pd.Series
+    ) -> Distancia | None:
+        """O fechamento do proximo candle que cruza as medias, em forma fechada.
+
+        EMA: `F' = F + af (x - F)` e `S' = S + as (x - S)`, entao `F' > S'` se e so
+        se `x > ((1 - as) S - (1 - af) F) / (af - as)`. SMA: entra `x` e sai o
+        fechamento mais antigo de cada janela, `F' = F + (x - c[-fast]) / fast`.
+        """
+        rapida, lenta = float(fast_line.iloc[-1]), float(slow_line.iloc[-1])
+        if self.use_ema:
+            af, al = _alfa(self.fast), _alfa(self.slow)
+            alvo = ((1.0 - al) * lenta - (1.0 - af) * rapida) / (af - al)
+        else:
+            k = 1.0 / self.fast - 1.0 / self.slow
+            alvo = (
+                lenta
+                - rapida
+                + float(close.iloc[-self.fast]) / self.fast
+                - float(close.iloc[-self.slow]) / self.slow
+            ) / k
+        return _distancia_de_cruzamento(
+            abaixo=rapida <= lenta,
+            alvo=alvo,
+            fechamento=float(close.iloc[-1]),
+            limiar=_movimento_tipico_pct(close, self.slow),
+            nome=f"a MA{self.fast} sobre a MA{self.slow}",
+        )
 
 
 class RsiReversion(Strategy):
@@ -185,15 +317,17 @@ class RsiReversion(Strategy):
         self.min_window_width = min_window_width
         self.min_candles = period * 3
 
-    def evaluate(self, market: MarketFrame) -> Signal | None:
+    def diagnose(self, market: MarketFrame, *, medir_distancia: bool = True) -> Diagnostico:
         if not self._has_warmup(market):
-            return None
+            return Diagnostico.aquecendo(market.size, self.min_candles)
 
         reading = rsi_detail(market.frame["close"], self.period)
         values = reading.value
         current, previous = values.iloc[-1], values.iloc[-2]
         if pd.isna(current) or pd.isna(previous):
-            return None
+            return Diagnostico.aquecendo(
+                market.size, self.min_candles, "RSI ainda sem valor (aquecimento)"
+            )
 
         indicators = {"rsi": clean(current), "rsi_previous": clean(previous)}
 
@@ -215,27 +349,62 @@ class RsiReversion(Strategy):
                 avg_loss=clean(reading.avg_loss.iloc[-2]),
                 one_sided=bool(reading.one_sided.iloc[-2] or reading.one_sided.iloc[-1]),
             ):
-                return None
+                return self._janela_estreita(indicators, width)
             # Quanto mais fundo esteve o RSI, mais forte a reversao.
             depth = (self.oversold - previous) / self.oversold
-            return self._signal(
-                market,
-                SignalDirection.LONG,
-                0.60 + min(0.30, float(depth)),
-                f"RSI saiu da sobrevenda ({previous:.1f} -> {current:.1f})",
-                indicators,
+            return self._com_sinal(
+                self._signal(
+                    market,
+                    SignalDirection.LONG,
+                    0.60 + min(0.30, float(depth)),
+                    f"RSI saiu da sobrevenda ({previous:.1f} -> {current:.1f})",
+                    indicators,
+                )
             )
 
         if previous >= self.overbought > current:
-            return self._signal(
-                market,
-                SignalDirection.FLAT,
-                0.60,
-                f"RSI saiu da sobrecompra ({previous:.1f} -> {current:.1f})",
-                indicators,
+            return self._com_sinal(
+                self._signal(
+                    market,
+                    SignalDirection.FLAT,
+                    0.60,
+                    f"RSI saiu da sobrecompra ({previous:.1f} -> {current:.1f})",
+                    indicators,
+                )
             )
 
-        return None
+        return self._sem_sinal(
+            indicators,
+            (lambda: self._distancia(values, float(current))) if medir_distancia else None,
+        )
+
+    def _distancia(self, values: pd.Series, current: float) -> Distancia:
+        """Pontos de RSI ate `oversold`, contra o quanto o RSI anda num candle.
+
+        Dentro da sobrevenda o RSI esta "armado": a compra vem quando ele voltar
+        acima de `oversold`. Fora, ele precisa primeiro cair ate la. Nos dois
+        casos a distancia e `abs(RSI - oversold)`.
+        """
+        limiar = media_do_movimento(values, self.period)
+        distancia = abs(current - self.oversold)
+        if current <= self.oversold:
+            detalhe = (
+                f"RSI {current:.1f} na sobrevenda: compra quando voltar acima de "
+                f"{self.oversold:g} (faltam {distancia:.1f} pontos)"
+            )
+        else:
+            detalhe = (
+                f"RSI {current:.1f}: precisa cair ate {self.oversold:g} e voltar "
+                f"(faltam {distancia:.1f} pontos)"
+            )
+        return Distancia(
+            gatilho=LadoDoGatilho.COMPRA,
+            distancia=distancia,
+            limiar=limiar,
+            unidade=UNIDADE_RSI,
+            detalhe=f"{detalhe}; um candle tipico anda {limiar:.1f} pontos",
+            extras={"rsi_alvo": self.oversold},
+        )
 
 
 class MacdTrend(Strategy):
@@ -276,16 +445,18 @@ class MacdTrend(Strategy):
         self.min_window_width = min_window_width
         self.min_candles = max(trend_period, slow + signal_period) + 5
 
-    def evaluate(self, market: MarketFrame) -> Signal | None:
+    def diagnose(self, market: MarketFrame, *, medir_distancia: bool = True) -> Diagnostico:
         if not self._has_warmup(market):
-            return None
+            return Diagnostico.aquecendo(market.size, self.min_candles)
 
         close = market.frame["close"]
         result = macd(close, self.fast, self.slow, self.signal_period)
         trend = ema(close, self.trend_period)
 
         if pd.isna(result.macd.iloc[-1]) or pd.isna(trend.iloc[-1]):
-            return None
+            return Diagnostico.aquecendo(
+                market.size, self.min_candles, "MACD ou EMA de tendencia sem valor (aquecimento)"
+            )
 
         uptrend = bool(close.iloc[-1] > trend.iloc[-1])
         indicators = {
@@ -297,32 +468,74 @@ class MacdTrend(Strategy):
 
         if bool(crossed_above(result.macd, result.signal).iloc[-1]):
             if not uptrend:
-                return None
+                # O gatilho tocou e o filtro de tendencia barrou. No proximo
+                # candle o MACD ja esta acima da linha de sinal: a compra so
+                # volta depois de cruzar para baixo e para cima de novo.
+                return Diagnostico(
+                    Resultado.SEM_GATILHO,
+                    indicadores={**indicators, "barrado_pela_tendencia": 1.0},
+                    gatilho=LadoDoGatilho.COMPRA,
+                    detalhe=(
+                        "MACD cruzou acima da linha de sinal com o preco abaixo da "
+                        f"EMA{self.trend_period}: o filtro de tendencia barrou a compra"
+                    ),
+                )
             width = float(relative_move(close, self.slow).iloc[-2:].min(skipna=False))
             if self._window_is_too_narrow(
                 market, width, medida="relative_move", em_alta=uptrend
             ):
-                return None
+                return self._janela_estreita(indicators, width)
             momentum = abs(float(result.histogram.iloc[-1])) / float(close.iloc[-1])
-            return self._signal(
-                market,
-                SignalDirection.LONG,
-                0.58 + min(0.30, momentum * 200),
-                "MACD cruzou acima da linha de sinal com preco acima da "
-                f"EMA{self.trend_period}",
-                indicators,
+            return self._com_sinal(
+                self._signal(
+                    market,
+                    SignalDirection.LONG,
+                    0.58 + min(0.30, momentum * 200),
+                    "MACD cruzou acima da linha de sinal com preco acima da "
+                    f"EMA{self.trend_period}",
+                    indicators,
+                )
             )
 
         if bool(crossed_below(result.macd, result.signal).iloc[-1]):
-            return self._signal(
-                market,
-                SignalDirection.FLAT,
-                0.60,
-                "MACD cruzou abaixo da linha de sinal",
-                indicators,
+            return self._com_sinal(
+                self._signal(
+                    market,
+                    SignalDirection.FLAT,
+                    0.60,
+                    "MACD cruzou abaixo da linha de sinal",
+                    indicators,
+                )
             )
 
-        return None
+        return self._sem_sinal(
+            indicators,
+            (lambda: self._distancia(close, result, trend)) if medir_distancia else None,
+        )
+
+    def _distancia(self, close: pd.Series, result, trend: pd.Series) -> Distancia | None:
+        """O fechamento do proximo candle que cruza MACD x sinal, em forma fechada.
+
+        `M' = (af - as) x + (1 - af) F - (1 - as) S` (F e S as EMAs rapida e
+        lenta) e `M' - G' = (1 - ag)(M' - G)`, entao o cruzamento para cima vem
+        com `x > (G - (1 - af) F + (1 - as) S) / (af - as)`. O filtro de
+        tendencia exige ainda `x > T` (`x > T'` equivale a `x > T`). A compra
+        pede o maior dos dois.
+        """
+        af, al = _alfa(self.fast), _alfa(self.slow)
+        rapida = float(ema(close, self.fast).iloc[-1])
+        lenta = float(ema(close, self.slow).iloc[-1])
+        linha, sinal = float(result.macd.iloc[-1]), float(result.signal.iloc[-1])
+        alvo = (sinal - (1.0 - af) * rapida + (1.0 - al) * lenta) / (af - al)
+        return _distancia_de_cruzamento(
+            abaixo=linha <= sinal,
+            alvo=alvo,
+            fechamento=float(close.iloc[-1]),
+            limiar=_movimento_tipico_pct(close, self.slow),
+            nome="o MACD sobre a linha de sinal",
+            piso=float(trend.iloc[-1]),
+            nome_piso=f"EMA{self.trend_period} (filtro de tendencia)",
+        )
 
 
 class BollingerReversion(Strategy):
@@ -362,16 +575,18 @@ class BollingerReversion(Strategy):
         self.min_window_width = min_window_width
         self.min_candles = period * 3
 
-    def evaluate(self, market: MarketFrame) -> Signal | None:
+    def diagnose(self, market: MarketFrame, *, medir_distancia: bool = True) -> Diagnostico:
         if not self._has_warmup(market):
-            return None
+            return Diagnostico.aquecendo(market.size, self.min_candles)
 
         close = market.frame["close"]
         bands = bollinger_bands(close, self.period, self.std_multiplier)
         percent_b = bands.percent_b
         current, previous = percent_b.iloc[-1], percent_b.iloc[-2]
         if pd.isna(current) or pd.isna(previous):
-            return None
+            return Diagnostico.aquecendo(
+                market.size, self.min_candles, "%B ainda sem valor (aquecimento)"
+            )
 
         indicators = {
             "percent_b": clean(current),
@@ -390,22 +605,58 @@ class BollingerReversion(Strategy):
                 percent_b_anterior=clean(previous),
                 percent_b_atual=clean(current),
             ):
-                return None
-            return self._signal(
-                market,
-                SignalDirection.LONG,
-                0.62,
-                f"preco reingressou acima da banda inferior (%B {previous:.2f} -> {current:.2f})",
-                indicators,
+                return self._janela_estreita(indicators, width)
+            return self._com_sinal(
+                self._signal(
+                    market,
+                    SignalDirection.LONG,
+                    0.62,
+                    "preco reingressou acima da banda inferior "
+                    f"(%B {previous:.2f} -> {current:.2f})",
+                    indicators,
+                )
             )
 
         if previous >= 1.0 > current:
-            return self._signal(
-                market,
-                SignalDirection.FLAT,
-                0.62,
-                f"preco reingressou abaixo da banda superior (%B {previous:.2f} -> {current:.2f})",
-                indicators,
+            return self._com_sinal(
+                self._signal(
+                    market,
+                    SignalDirection.FLAT,
+                    0.62,
+                    "preco reingressou abaixo da banda superior "
+                    f"(%B {previous:.2f} -> {current:.2f})",
+                    indicators,
+                )
             )
 
-        return None
+        return self._sem_sinal(
+            indicators,
+            (lambda: self._distancia(percent_b, float(current))) if medir_distancia else None,
+        )
+
+    def _distancia(self, percent_b: pd.Series, current: float) -> Distancia:
+        """Distancia do %B ate 0 (a banda inferior), contra o quanto o %B anda num candle.
+
+        Abaixo da banda (%B <= 0) a compra esta "armada": vem no reingresso.
+        Acima, o preco precisa primeiro tocar a banda inferior.
+        """
+        limiar = media_do_movimento(percent_b, self.period)
+        distancia = abs(current)
+        if current <= 0.0:
+            detalhe = (
+                f"%B {current:.2f}, abaixo da banda inferior: compra no reingresso "
+                f"(faltam {distancia:.2f})"
+            )
+        else:
+            detalhe = (
+                f"%B {current:.2f}: o preco precisa tocar a banda inferior e voltar "
+                f"(faltam {distancia:.2f})"
+            )
+        return Distancia(
+            gatilho=LadoDoGatilho.COMPRA,
+            distancia=distancia,
+            limiar=limiar,
+            unidade=UNIDADE_PERCENT_B,
+            detalhe=f"{detalhe}; um candle tipico anda {limiar:.2f} de %B",
+            extras={"percent_b_alvo": 0.0},
+        )

@@ -249,7 +249,7 @@ class TestMigracaoNoPostgres:
         versoes = [r["versao"] for r in await _consultar_cru(
             url, "SELECT versao FROM schema_versao ORDER BY versao"
         )]
-        assert versoes == [1, 2]
+        assert versoes == list(range(1, VERSAO_ATUAL + 1))
         (indice,) = await _consultar_cru(
             url, "SELECT indexdef FROM pg_indexes WHERE indexname = 'uq_trades_order_agent'"
         )
@@ -286,7 +286,7 @@ class TestMigracaoNoPostgres:
 
         # Segunda rodada do `migrar`: nada a fazer, nada muda.
         assert await _migrar(url) == 0
-        assert len(await _consultar_cru(url, "SELECT 1 FROM schema_versao")) == 2
+        assert len(await _consultar_cru(url, "SELECT 1 FROM schema_versao")) == VERSAO_ATUAL
 
     async def test_trade_repetido_no_banco_antigo_recusa_o_migrar_sem_mudar_nada(
         self, pg, capsys

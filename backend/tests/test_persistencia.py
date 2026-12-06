@@ -197,8 +197,14 @@ class TestDinheiroNuncaViraFloat:
             for coluna in tabela.columns
             if isinstance(coluna.type, Float)
         ]
-        # Unica coluna Float do schema, e ela e indicador, nao dinheiro.
-        assert floats == ["onchain_metrics.value"]
+        # As colunas Float do schema sao indicadores, nao dinheiro: o MVRV e a
+        # distancia ate o gatilho do Radar (em % do preco, pontos de RSI ou %B).
+        assert sorted(floats) == [
+            "onchain_metrics.value",
+            "strategy_evaluations.distance",
+            "strategy_evaluations.proximity",
+            "strategy_evaluations.threshold",
+        ]
 
     async def test_numeric_puro_no_mesmo_sqlite_perderia_digito(self, settings):
         """A prova de que a protecao AGE, e nao apenas existe.

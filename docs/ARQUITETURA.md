@@ -27,6 +27,7 @@ Market Data Agent
    │  Candle (fechado)
    ▼
 Strategy Agent ──── calcula indicadores, aplica estratégias
+   │                   grava cada avaliação (strategy_evaluations: o Radar)
    │  Signal (direção, confiança, motivo, indicadores)
    ▼
 Risk Manager Agent ── aplica TODAS as regras de risco
@@ -42,6 +43,16 @@ Portfolio Agent ──── saldos, PnL, snapshot da série temporal
 API (FastAPI) ──► WebSocket ──► Dashboard React
 ```
 
+## O Radar: por que o motor não operou
+
+Só o sinal ia para o banco; avaliar e não ver entrada, recusar por janela estreita
+ou ficar mudo por aquecimento deixava rastro só no log. Desde o CRYP-101 cada
+estratégia devolve um diagnóstico (`Strategy.diagnose`) e o Strategy Agent grava
+uma linha por par × estratégia × candle fechado em `strategy_evaluations`. O
+backtest continua chamando `evaluate`, que é a mesma decisão sem medir a distância
+até o gatilho. As rotas `/api/radar/*` juntam esse registro a `signals`,
+`risk_events` e `orders`. Contrato e critério de "perto" em [`RADAR.md`](RADAR.md).
+
 ## Por que candle fechado
 
 Candles em formação têm `closed=False` e são descartados pelo Strategy Agent. Um
@@ -53,7 +64,7 @@ dentro do mesmo minuto — e cada oscilação dessas viraria uma ordem.
 | Agente | Responsabilidade | Toca dinheiro? |
 |---|---|---|
 | Market Data | Busca candles/ticker, normaliza, persiste, publica | Não — usa só endpoints públicos, sem credenciais |
-| Strategy | Calcula indicadores, roda estratégias, emite `Signal` | Não |
+| Strategy | Calcula indicadores, roda estratégias, emite `Signal` e grava o diagnóstico de cada avaliação (o Radar) | Não |
 | Risk Manager | Valida limites, calcula SL/TP, confere a proteção a cada retrato contra o preço corrente, circuit breaker, audita | Não — mas é quem autoriza |
 | Execution | Envia ordem, reconcilia status; em desfecho incerto consulta pelo `clientOrderId` e não reenvia | **Sim** — único componente que pode |
 | Portfolio | Saldos, posições, PnL, snapshots | Não — só leitura |
@@ -182,6 +193,7 @@ o dashboard congela justamente quando há atividade.
 | Tabela | Papel |
 |---|---|
 | `candles` | Série temporal OHLCV (backtest + indicadores) |
+| `strategy_evaluations` | Cada avaliação par × estratégia × candle: resultado, indicadores, distância até o gatilho, sinal gerado (o Radar; retenção de negócio, poda diária — ver [`RADAR.md`](RADAR.md)) |
 | `signals` | Todo sinal gerado, com os indicadores que o motivaram |
 | `risk_events` | Toda decisão do Risk Manager — **inclusive rejeições** |
 | `orders` | Ciclo de vida de cada ordem, com `client_order_id` único |

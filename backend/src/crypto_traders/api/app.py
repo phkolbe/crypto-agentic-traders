@@ -33,6 +33,7 @@ from .routes import (
     backtest,
     notifications,
     portfolio,
+    radar,
     risk,
     trades,
     trading_config,
@@ -72,7 +73,7 @@ def create_app(orchestrator: Orchestrator | None = None) -> FastAPI:
     app = FastAPI(
         title="crypto-agentic-traders",
         description=DESCRIPTION,
-        version="0.2.0",
+        version="0.3.0",
         lifespan=lifespan,
     )
     app.state.orchestrator = orchestrator
@@ -133,6 +134,7 @@ def create_app(orchestrator: Orchestrator | None = None) -> FastAPI:
     app.include_router(notifications.router, prefix="/api", tags=["notificacoes"])
     app.include_router(trading_config.router, prefix="/api", tags=["configuracao"])
     app.include_router(atividade.router, prefix="/api", tags=["atividade"])
+    app.include_router(radar.router, prefix="/api", tags=["radar"])
     app.include_router(ws.router, tags=["tempo real"])
     _servir_telas(app, PROJECT_ROOT / "frontend" / "dist")
 
