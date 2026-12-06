@@ -1,7 +1,7 @@
 /** Cliente HTTP das rotas do Radar (`docs/RADAR.md`). */
 
 import { request } from './client'
-import type { AvaliacoesPar, ESe, Funil, Matriz, Silencios } from './radar'
+import type { AvaliacoesPar, ESe, Funil, Matriz, Silencios } from './radarTela'
 
 type Periodo = { start: string; end: string }
 
@@ -13,7 +13,7 @@ function consulta(parametros: Record<string, string | number | null | undefined>
   return q.toString()
 }
 
-export const radarApi = {
+export const telaRadarApi = {
   funil: (periodo: Periodo, filtro: { symbol?: string; strategy?: string } = {}) =>
     request<Funil>(`/radar/funil?${consulta({ ...periodo, ...filtro })}`),
   matriz: () => request<Matriz>('/radar/matriz'),

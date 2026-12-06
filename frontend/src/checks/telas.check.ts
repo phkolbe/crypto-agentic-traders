@@ -90,7 +90,7 @@ import {
   type AvaliacoesPar,
   type Matriz,
   type ResumoESe,
-} from '../api/radar'
+} from '../api/radarTela'
 import {
   formularioVazio,
   lancamentoDoFormulario,

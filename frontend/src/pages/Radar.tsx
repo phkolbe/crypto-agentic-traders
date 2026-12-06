@@ -22,8 +22,8 @@ import {
   type Funil,
   type Matriz,
   type Silencios,
-} from '../api/radar'
-import { radarApi } from '../api/radarCliente'
+} from '../api/radarTela'
+import { telaRadarApi } from '../api/radarCliente'
 import { HorizontalBars, MultiSeriesChart } from '../components/Charts'
 import { SeletorDePeriodo, usePeriodo } from '../components/Periodo'
 import { Card, Empty, ErroDeCarga, Loading } from '../components/Shared'
@@ -45,12 +45,12 @@ export default function Radar() {
 
   const funil = useQuery<Funil>({
     queryKey: ['radarFunil', chave],
-    queryFn: () => radarApi.funil(parametrosDoPeriodo(periodo, new Date())),
+    queryFn: () => telaRadarApi.funil(parametrosDoPeriodo(periodo, new Date())),
     refetchInterval: 60_000,
   })
   const matriz = useQuery<Matriz>({
     queryKey: ['radarMatriz'],
-    queryFn: radarApi.matriz,
+    queryFn: telaRadarApi.matriz,
     refetchInterval: 60_000,
   })
   const grade = matriz.data ? gradeDaMatriz(matriz.data) : null
@@ -63,16 +63,16 @@ export default function Radar() {
 
   const avaliacoes = useQuery<AvaliacoesPar>({
     queryKey: ['radarAvaliacoes', chave, alvo?.par],
-    queryFn: () => radarApi.avaliacoes(parametrosDoPeriodo(periodo, new Date()), alvo!.par),
+    queryFn: () => telaRadarApi.avaliacoes(parametrosDoPeriodo(periodo, new Date()), alvo!.par),
     enabled: alvo !== null,
   })
   const eSe = useQuery<ESe>({
     queryKey: ['radarESe', chave],
-    queryFn: () => radarApi.eSe(parametrosDoPeriodo(periodo, new Date())),
+    queryFn: () => telaRadarApi.eSe(parametrosDoPeriodo(periodo, new Date())),
   })
   const silencios = useQuery<Silencios>({
     queryKey: ['radarSilencios', chave],
-    queryFn: () => radarApi.silencios(parametrosDoPeriodo(periodo, new Date())),
+    queryFn: () => telaRadarApi.silencios(parametrosDoPeriodo(periodo, new Date())),
     refetchInterval: 60_000,
   })
 
