@@ -30,6 +30,7 @@ import {
   alteracoesDeNegocio,
   alteracoesDeRisco,
   comparacaoAtravessaTroca,
+  dateTime,
   fronteiraDaMoeda,
   granularidadeDoIntervalo,
   money,
@@ -89,6 +90,19 @@ import {
   passosTemporais,
   tickIndices,
 } from '../components/Charts'
+import {
+  CAMINHO_DO_RADAR,
+  duracaoDoTimeframe,
+  fechamentoDoCandle,
+  folgaDoTimeframe,
+  frasePertoDoGatilho,
+  haQuanto,
+  recusasDoPeriodo,
+  resumoDosResultados,
+  rotuloDaDirecao,
+  vereditoDoPulso,
+} from '../api/pulso'
+import type { Avaliacao, Contagens, PulsoRadar } from '../api/radar'
 
 /*
  * O acesso ao Node e declarado aqui, em vez de importado de `node:fs`.
@@ -1941,6 +1955,284 @@ verifica(
   'todo <svg> de grafico tem role="img" e aria-label',
   svgsSemNome.length === 0 && fonteGraficos.includes('<svg'),
   svgsSemNome.map((t) => t.slice(0, 50)).join(' | '),
+)
+
+// ===========================================================================
+bloco('Pulso do motor (CRYP-102): o veredito separa defeito de "sem entrada"')
+
+// A resposta REAL de `GET /api/radar/pulso`, medida no Docker em 06/12/2026
+// 20:14 UTC (16 pares, 1d, so `ma_crossover`): tudo `sem_gatilho`, NEAR/USDC o
+// mais perto, a +41,74% com candle tipico de 5,59%.
+const MEDIDO_EM = new Date('2026-12-06T20:14:26Z')
+function contagensDoPulso(
+  mudar: Partial<Contagens> = {},
+  resultados: Partial<Contagens['por_resultado']> = {},
+): Contagens {
+  return {
+    avaliacoes: 16,
+    por_resultado: {
+      aquecendo: 0,
+      sem_gatilho: 16,
+      perto: 0,
+      janela_estreita: 0,
+      sinal: 0,
+      janela_recusada: 0,
+      erro: 0,
+      ...resultados,
+    },
+    gatilhos_tocados: 0,
+    recusas: { janela_estreita: 0, janela_recusada: 0, aquecendo: 0, erro: 0, risco: 0 },
+    sinais: 0,
+    sinais_por_direcao: {},
+    risco: { aprovados: 0, rejeitados: 0, motivos: [] },
+    ordens_executadas: 0,
+    ordens_por_lado: {},
+    ...mudar,
+  }
+}
+const nearMedido: Avaliacao = {
+  exchange: 'binance',
+  symbol: 'NEAR/USDC',
+  timeframe: '1d',
+  strategy: 'ma_crossover',
+  candle_time: '2026-12-05T00:00:00Z',
+  evaluated_at: '2026-12-06T20:06:40.003065Z',
+  result: 'sem_gatilho',
+  trigger_side: 'compra',
+  distance: 41.74073602182353,
+  threshold: 5.587780109015538,
+  distance_unit: 'pct_preco',
+  proximity: 7.470003330030369,
+  detail: 'compra se o proximo candle fechar acima de 3.9928365 (+41.74%)',
+  signal_id: null,
+  indicators: { ma_fast: 3.0563, ma_slow: 3.1687, close: 2.817, preco_gatilho: 3.9928 },
+}
+const pulsoMedido: PulsoRadar = {
+  inicio: '2026-12-05T20:14:26.235889Z',
+  fim: '2026-12-06T20:14:26.235889Z',
+  timeframe: '1d',
+  estrategias: ['ma_crossover'],
+  ultimo_candle: { symbol: 'SOL/USDC', timeframe: '1d', open_time: '2026-12-05T00:00:00Z' },
+  ultima_avaliacao: {
+    ...nearMedido,
+    symbol: 'RENDER/USDC',
+    evaluated_at: '2026-12-06T20:06:42.480251Z',
+  },
+  ultimo_sinal: {
+    id: '2223fcdf739b47d5ac4211b1502a6c97',
+    created_at: '2026-11-15T03:45:36.921552Z',
+    symbol: 'PEPE/USDC',
+    strategy: 'ma_crossover',
+    direction: 'flat',
+    confidence: 0.8371,
+    reason: 'MA9 cruzou abaixo da MA21 (separacao 1.44%)',
+  },
+  contagens: contagensDoPulso(),
+  mais_perto: nearMedido,
+}
+const comContagens = (mudar: Partial<Contagens>, resultados: Partial<Contagens['por_resultado']>) =>
+  vereditoDoPulso({ ...pulsoMedido, contagens: contagensDoPulso(mudar, resultados) }, MEDIDO_EM)
+
+verifica(
+  'timeframe em ms: 1m, 1h, 4h, 1d, 1w',
+  ['1m', '1h', '4h', '1d', '1w'].map(duracaoDoTimeframe).join() ===
+    [60e3, 3600e3, 4 * 3600e3, 86400e3, 7 * 86400e3].join(),
+)
+verifica(
+  'timeframe desconhecido nao inventa duracao',
+  duracaoDoTimeframe('1M') === null && duracaoDoTimeframe('') === null,
+)
+verifica(
+  'folga de 5% do timeframe: 1d = 1h12, 4h = 12 min',
+  folgaDoTimeframe(86400e3) === 72 * 60e3 && folgaDoTimeframe(4 * 3600e3) === 12 * 60e3,
+)
+verifica(
+  'folga minima de 5 min: 1m e 1h',
+  folgaDoTimeframe(60e3) === 5 * 60e3 && folgaDoTimeframe(3600e3) === 5 * 60e3,
+)
+
+const real = vereditoDoPulso(pulsoMedido, MEDIDO_EM)
+verifica(
+  'a resposta medida: motor funcionando, sem entrada (verde, nao defeito)',
+  real.nivel === 'ok' && real.frase === 'Motor funcionando, sem entrada que valha a pena',
+  JSON.stringify(real),
+)
+
+// Par do defeito: o candle de 05/12 fecha 06/12 0h UTC; o proximo, 07/12 0h.
+// Com 1h12 de folga, 01:12 ainda e "em dia" e 01:13 ja e "parado".
+const noLimite = vereditoDoPulso(pulsoMedido, new Date('2026-12-07T01:12:00Z'))
+const atrasado = vereditoDoPulso(pulsoMedido, new Date('2026-12-07T01:13:00Z'))
+verifica('candle no limite da folga ainda nao e defeito', noLimite.nivel === 'ok', JSON.stringify(noLimite))
+verifica(
+  'candle atrasado alem da folga e defeito, com as duas horas',
+  atrasado.nivel === 'defeito' &&
+    atrasado.frase ===
+      `Motor parado? Nenhum candle novo desde ${dateTime('2026-12-06T00:00:00.000Z')}; ` +
+        `o próximo devia ter chegado às ${dateTime('2026-12-07T00:00:00.000Z')}`,
+  atrasado.frase,
+)
+verifica(
+  'sem candle nenhum e defeito',
+  vereditoDoPulso({ ...pulsoMedido, ultimo_candle: null }, MEDIDO_EM).frase ===
+    'Motor sem dados: nenhum candle 1d gravado',
+)
+
+// O candle de 06/12 chegou (fecha 07/12 0h), mas a avaliacao mais nova ainda e
+// do candle de 05/12: dentro da folga e o motor trabalhando; depois, defeito.
+const candleNovo: PulsoRadar = {
+  ...pulsoMedido,
+  ultimo_candle: { symbol: 'SOL/USDC', timeframe: '1d', open_time: '2026-12-06T00:00:00Z' },
+}
+verifica(
+  'candle recem-chegado ainda nao avaliado, dentro da folga: ok',
+  vereditoDoPulso(candleNovo, new Date('2026-12-07T00:30:00Z')).nivel === 'ok',
+)
+const semAvaliar = vereditoDoPulso(candleNovo, new Date('2026-12-07T01:13:00Z'))
+verifica(
+  'candle chegou e o motor nao avaliou alem da folga: defeito',
+  semAvaliar.nivel === 'defeito' &&
+    semAvaliar.frase ===
+      `Candles chegando, mas o motor não avalia desde ${dateTime('2026-12-06T20:06:42.480251Z')}`,
+  semAvaliar.frase,
+)
+verifica(
+  'avaliacao de outro timeframe nao conta como avaliar o candle',
+  vereditoDoPulso(
+    { ...pulsoMedido, ultima_avaliacao: { ...pulsoMedido.ultima_avaliacao!, timeframe: '4h' } },
+    MEDIDO_EM,
+  ).nivel === 'defeito',
+)
+
+const semRegistro = vereditoDoPulso(
+  {
+    ...pulsoMedido,
+    ultima_avaliacao: null,
+    contagens: contagensDoPulso({ avaliacoes: 0 }, { sem_gatilho: 0 }),
+  },
+  MEDIDO_EM,
+)
+verifica(
+  'registro recem-criado (sem avaliacao nenhuma) e neutro, nao defeito',
+  semRegistro.nivel === 'neutro' &&
+    semRegistro.frase === 'Radar sem avaliações ainda: a primeira sai no próximo candle fechado',
+  JSON.stringify(semRegistro),
+)
+verifica(
+  'periodo sem avaliacao, com registro: neutro',
+  comContagens({ avaliacoes: 0 }, { sem_gatilho: 0 }).frase === 'Nenhuma avaliação no período escolhido',
+)
+
+const falhasNoPeriodo = comContagens({}, { sem_gatilho: 13, erro: 2, janela_recusada: 1 })
+verifica(
+  'erro e janela recusada no periodo: atencao, com plural certo',
+  falhasNoPeriodo.nivel === 'atencao' &&
+    falhasNoPeriodo.frase === 'Motor funcionando com falhas: 2 erros e 1 janela recusada no período',
+  falhasNoPeriodo.frase,
+)
+verifica(
+  'so um erro: "1 erro", sem "e 0 janelas"',
+  comContagens({}, { sem_gatilho: 15, erro: 1 }).frase ===
+    'Motor funcionando com falhas: 1 erro no período',
+)
+verifica(
+  'tudo aquecendo: atencao',
+  comContagens({}, { sem_gatilho: 0, aquecendo: 16 }).frase ===
+    'Motor aquecendo: as estratégias ainda juntam candles',
+)
+// O periodo de 30 dias medido: 1 sinal (venda de PEPE), recusado pelo Risco.
+const trintaDias = comContagens(
+  { sinais: 1, sinais_por_direcao: { flat: 1 }, risco: { aprovados: 0, rejeitados: 1, motivos: [] } },
+  {},
+)
+verifica(
+  'sinal no periodo: funcionando, e diz o que o Risco recusou',
+  trintaDias.nivel === 'ok' &&
+    trintaDias.frase === 'Motor funcionando: 1 sinal no período; o Risco recusou 1',
+  trintaDias.frase,
+)
+verifica(
+  'perto e janela estreita sem sinal: perto de entrar',
+  comContagens({}, { sem_gatilho: 14, perto: 1, janela_estreita: 1 }).frase ===
+    'Motor funcionando, perto de entrar: 2 avaliações a um candle típico do gatilho',
+)
+verifica(
+  'falha vence sinal (a ordem de prioridade combinada)',
+  comContagens({ sinais: 3 }, { sem_gatilho: 15, erro: 1 }).nivel === 'atencao',
+)
+
+verifica(
+  'mais perto medido: NEAR falta +41,74%, candle tipico 5,59%, 7,5 candles',
+  frasePertoDoGatilho(nearMedido) ===
+    'falta +41,74% para a compra; um candle típico anda 5,59% (7,5 candles típicos)',
+  String(frasePertoDoGatilho(nearMedido)),
+)
+verifica(
+  'perto de verdade (proximidade <= 1) diz que basta um candle; RSI em pontos',
+  frasePertoDoGatilho({
+    ...nearMedido,
+    distance: 2.4,
+    threshold: 3.1,
+    proximity: 0.77,
+    distance_unit: 'pontos_rsi',
+    result: 'perto',
+  }) ===
+    'falta 2,4 pontos de RSI para a compra; um candle típico anda 3,1 pontos de RSI (basta um candle típico)',
+)
+verifica(
+  'avaliacao sem distancia nao inventa frase',
+  frasePertoDoGatilho({ ...nearMedido, distance: null }) === null,
+)
+verifica(
+  'resumo dos resultados, na ordem do funil',
+  resumoDosResultados({ ...contagensDoPulso().por_resultado, perto: 2, erro: 1 }) ===
+    '16 sem gatilho · 2 perto · 1 erro',
+)
+const recusasMedidas = recusasDoPeriodo({
+  janela_estreita: 0,
+  janela_recusada: 0,
+  aquecendo: 0,
+  erro: 0,
+  risco: 1,
+})
+verifica(
+  'recusas do periodo: total e motivo',
+  recusasMedidas.total === 1 && recusasMedidas.resumo === '1 no Risco',
+  JSON.stringify(recusasMedidas),
+)
+verifica('sem recusa: "nenhuma"', recusasDoPeriodo(contagensDoPulso().recusas).resumo === 'nenhuma')
+verifica(
+  'ha quanto: min, h e dias',
+  [
+    haQuanto('2026-12-06T20:06:42Z', MEDIDO_EM),
+    haQuanto('2026-12-06T00:00:00Z', MEDIDO_EM),
+    haQuanto('2026-11-15T03:45:36Z', MEDIDO_EM),
+  ].join(' | ') === 'há 7 min | há 20 h | há 21 dias',
+)
+verifica(
+  'o candle fechou um timeframe depois de abrir',
+  fechamentoDoCandle('2026-12-05T00:00:00Z', '1d') === '2026-12-06T00:00:00.000Z',
+)
+verifica(
+  'direcao do sinal em palavras',
+  rotuloDaDirecao('long') === 'compra' && rotuloDaDirecao('flat') === 'venda (fechar posição)',
+)
+
+// [VERIFICACAO DE FONTE] O card le so `GET /api/radar/pulso` (o contrato do
+// cartao), esta no Dashboard e leva a tela Radar.
+const fontePulso = fonteSemComentarios('components', 'PulsoDoMotor.tsx')
+verifica(
+  'o card le so a rota do pulso',
+  fontePulso.includes('radarApi.pulso(') &&
+    !/\bapi\.\w+\(/.test(fontePulso) &&
+    !fontePulso.includes('fetch('),
+)
+verifica(
+  'o card leva a tela Radar em /radar',
+  CAMINHO_DO_RADAR === '/radar' && fontePulso.includes('to={CAMINHO_DO_RADAR}'),
+)
+verifica(
+  'o Dashboard mostra o card',
+  fonteSemComentarios('pages', 'Dashboard.tsx').includes('<PulsoDoMotor />'),
 )
 
 // ===========================================================================
