@@ -74,6 +74,24 @@ import {
 } from '../api/periodo'
 import type { AuditEntry, Position } from '../api/types'
 import {
+  celulaDefasada,
+  duracao,
+  faltaParaGatilho,
+  fraseDoGrupo,
+  fraseDoSilencio,
+  gradeDaMatriz,
+  graficoDoPar,
+  instanteDoCandle,
+  msDoTimeframe,
+  proximidadeEmCandles,
+  resultadoPct,
+  rotuloDaSaida,
+  type Avaliacao,
+  type AvaliacoesPar,
+  type Matriz,
+  type ResumoESe,
+} from '../api/radar'
+import {
   formularioVazio,
   lancamentoDoFormulario,
   pedidos,
@@ -179,6 +197,7 @@ const paginas = [
   'Agents.tsx',
   'Notifications.tsx',
   'Backtest.tsx',
+  'Radar.tsx',
 ]
 for (const pagina of paginas) {
   const codigo = fonteSemComentarios('pages', pagina)
@@ -968,6 +987,184 @@ verifica(
       hojeFixo,
     ).tipo === 'atalho',
 )
+
+// ===========================================================================
+bloco('Radar (CRYP-103): o que falta para o gatilho, a matriz e o grafico do par')
+
+{
+  // Avaliacao MEDIDA no Docker local em 06/12/2026 (NEAR/USDC, 1d, ma_crossover).
+  const near: Avaliacao = {
+    exchange: 'binance',
+    symbol: 'NEAR/USDC',
+    timeframe: '1d',
+    strategy: 'ma_crossover',
+    candle_time: '2026-12-05T00:00:00Z',
+    evaluated_at: '2026-12-06T20:06:40.003065Z',
+    result: 'sem_gatilho',
+    trigger_side: 'compra',
+    distance: 41.74073602182353,
+    threshold: 5.587780109015538,
+    distance_unit: 'pct_preco',
+    proximity: 7.470003330030369,
+    detail:
+      'compra se o proximo candle fechar acima de 3.9928365 (+41.74%), o que cruza a MA9 sobre a MA21 para cima; um candle tipico anda 5.59%',
+    signal_id: null,
+    indicators: { ma_fast: 3.0562663, ma_slow: 3.1686547, close: 2.817, preco_gatilho: 3.9928365 },
+  }
+  verifica('NEAR: falta +41,7% para a compra', faltaParaGatilho(near) === '+41,7%', faltaParaGatilho(near))
+  verifica(
+    'NEAR: 7,5 candles tipicos (um candle anda 5,6%)',
+    proximidadeEmCandles(near.proximity) === '7,5 candles típicos',
+    proximidadeEmCandles(near.proximity),
+  )
+  verifica('ate 1 candle tipico e "perto"', proximidadeEmCandles(0.4) === 'dentro de um candle típico')
+  verifica(
+    'gatilho abaixo do fechamento sai com sinal de menos',
+    faltaParaGatilho({ ...near, indicators: { close: 10, preco_gatilho: 9 }, distance: 10 }) === '−10,0%',
+  )
+  verifica(
+    'RSI em pontos, venda marcada como venda',
+    faltaParaGatilho({ ...near, distance_unit: 'pontos_rsi', distance: 12, trigger_side: 'venda' }) ===
+      '12,0 pts de RSI (venda)',
+  )
+  verifica(
+    'sinal e janela estreita estao "no gatilho", nao a 0%',
+    faltaParaGatilho({ ...near, result: 'janela_estreita', distance: 0 }) === 'no gatilho',
+  )
+  verifica('aquecendo, sem distancia: "—"', faltaParaGatilho({ ...near, result: 'aquecendo', distance: null }) === '—')
+
+  const matriz: Matriz = {
+    timeframe: '1d',
+    estrategias: ['ma_crossover'],
+    celulas: [
+      { ...near, symbol: 'ADA/USDC', proximity: 22.58 },
+      near,
+      { ...near, symbol: 'BTC/USDC', proximity: null, result: 'aquecendo' },
+      // Estrategia que saiu da configuracao: fica, mas depois das ativas.
+      { ...near, strategy: 'rsi_reversion', proximity: 0.1 },
+    ],
+  }
+  const grade = gradeDaMatriz(matriz)
+  verifica(
+    'matriz: o par mais perto do gatilho primeiro, o sem proximidade no fim',
+    grade.pares.join(',') === 'NEAR/USDC,ADA/USDC,BTC/USDC',
+    grade.pares.join(','),
+  )
+  verifica(
+    'matriz: a estrategia inativa nao decide a ordem e vem depois',
+    grade.estrategias.join(',') === 'ma_crossover,rsi_reversion',
+  )
+  verifica('matriz: celula vazia e undefined', grade.celula('ADA/USDC', 'rsi_reversion') === undefined)
+  verifica(
+    'celula de 1d de ontem nao e defasada; de 5 dias atras e',
+    !celulaDefasada('2026-12-05T00:00:00Z', '1d', new Date('2026-12-06T23:00:00Z')) &&
+      celulaDefasada('2026-12-05T00:00:00Z', '1d', new Date('2026-12-10T01:00:00Z')),
+  )
+
+  const dados: AvaliacoesPar = {
+    symbol: 'NEAR/USDC',
+    timeframe: '1d',
+    inicio: '2026-12-01T00:00:00Z',
+    fim: '2026-12-06T23:00:00Z',
+    truncado: false,
+    candles: ['03', '04', '05'].map((d, i) => ({
+      open_time: `2026-12-${d}T00:00:00Z`,
+      open: '2.9',
+      high: '3.0',
+      low: '2.8',
+      close: ['2.9', '2.85', '2.817'][i]!,
+    })),
+    avaliacoes: [
+      { ...near, candle_time: '2026-12-03T00:00:00Z', result: 'perto', indicators: { ...near.indicators, preco_gatilho: 3.0 } },
+      { ...near, candle_time: '2026-12-04T00:00:00Z', result: 'janela_estreita', detail: 'largura abaixo do piso' },
+      near,
+    ],
+  }
+  const g = graficoDoPar(dados, 'ma_crossover')
+  verifica(
+    'grafico: um instante a mais depois do ultimo candle, so com o gatilho',
+    g.instantes.length === 4 && g.instantes[3] === '2026-12-06T00:00:00Z' && g.fechamento[3] === null,
+    g.instantes.join(','),
+  )
+  verifica(
+    'grafico: o gatilho calculado num candle fica no SEGUINTE (onde se compara com o fechamento)',
+    g.gatilho[0] === null && g.gatilho[1] === 3.0 && g.gatilho[3] === 3.9928365,
+    JSON.stringify(g.gatilho),
+  )
+  verifica(
+    'grafico: medias da estrategia na escala do preco',
+    g.indicadores.map((i) => i.nome).join(',') === 'Média rápida,Média lenta' &&
+      g.indicadores[0]!.valores[2] === 3.0562663,
+  )
+  verifica(
+    'grafico: marca o perto e a janela estreita com o porque; "sem gatilho" nao marca',
+    g.marcas.length === 2 &&
+      g.marcas[1]!.rotulo === 'janela estreita' &&
+      g.marcas[1]!.detalhe === 'largura abaixo do piso',
+  )
+  verifica(
+    'grafico: outra estrategia nao mistura pontos',
+    graficoDoPar(dados, 'rsi_reversion').marcas.length === 0,
+  )
+}
+
+bloco('Radar (CRYP-103): "E se tivesse comprado?" e silencios')
+{
+  verifica('resultado em % com sinal', resultadoPct(5.8412) === '+5,84%' && resultadoPct(-0.3) === '−0,30%')
+  const base: ResumoESe = {
+    grupo: 'perto',
+    rotulo: 'Perto',
+    total: 2,
+    encerradas: 0,
+    em_aberto: 1,
+    sem_candles: 1,
+    positivas: 0,
+    negativas: 0,
+    por_saida: { stop: 0, alvo: 0, teto: 0 },
+    media_pct: null,
+    media_em_aberto_pct: 1.5,
+    melhor_pct: null,
+    pior_pct: null,
+  }
+  const frase = fraseDoGrupo(base)
+  verifica(
+    'grupo so com entrada em aberto nao vira "media 0%"',
+    !frase.includes('0,00%') && frase.includes('em aberto (+1,50% até agora)') && frase.includes('sem candle'),
+    frase,
+  )
+  verifica('grupo vazio diz que nao houve', fraseDoGrupo({ ...base, total: 0 }) === 'nenhuma no período')
+  verifica(
+    'grupo encerrado mostra media e ganhos/perdas',
+    fraseDoGrupo({ ...base, encerradas: 2, em_aberto: 0, sem_candles: 0, positivas: 1, negativas: 1, media_pct: -0.3 }) ===
+      '2 encerradas: média −0,30% (1 com ganho, 1 com perda)',
+  )
+  verifica('nomes das saidas', rotuloDaSaida('teto') === 'teto de candles' && rotuloDaSaida('sem_candles') === 'sem candles depois')
+  verifica(
+    'duracao legivel',
+    duracao('2026-12-01T00:00:00Z', '2026-12-03T04:00:00Z') === '2 d 4 h' &&
+      duracao('2026-12-01T00:00:00Z', '2026-12-01T03:15:00Z') === '3 h 15 min' &&
+      duracao('2026-12-01T00:00:00Z', '2026-12-01T00:45:00Z') === '45 min',
+  )
+  verifica(
+    'silencio de dado em curso diz que o coletor parou; o de motor, que o agente parou',
+    fraseDoSilencio({ tipo: 'dado', inicio: '', fim: '', candles: 2, em_curso: true }).includes('coletor') &&
+      fraseDoSilencio({ tipo: 'motor', inicio: '', fim: '', candles: 1, em_curso: true }).includes('agente de estratégia parou'),
+  )
+  verifica(
+    'candle de 1d mostra a data UTC (05/12), nao "04/12 21:00" do fuso local',
+    instanteDoCandle('2026-12-05T00:00:00Z', '1d') === '05/12/26',
+    instanteDoCandle('2026-12-05T00:00:00Z', '1d'),
+  )
+  verifica('timeframes em ms', msDoTimeframe('15m') === 900_000 && msDoTimeframe('1d') === 86_400_000 && msDoTimeframe('x') === 0)
+
+  // [VERIFICACAO DE FONTE] O card "pulso do motor" (CRYP-102) linka para /radar:
+  // o caminho e contrato entre as duas telas.
+  const app = fonteSemComentarios('App.tsx')
+  verifica(
+    'Radar no menu lateral e na rota /radar',
+    /\{ to: '\/radar', label: 'Radar', icon: 'radar' \}/.test(app) && /<Route path="\/radar" element=\{<Radar \/>\}/.test(app),
+  )
+}
 
 // ===========================================================================
 bloco('Analise do portfolio: drawdown, retornos, comparacao e alocacao')

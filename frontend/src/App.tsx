@@ -10,6 +10,7 @@ import Dashboard from './pages/Dashboard'
 import ManualTrade from './pages/ManualTrade'
 import Notifications from './pages/Notifications'
 import Portfolio from './pages/Portfolio'
+import Radar from './pages/Radar'
 import RiskSettings from './pages/RiskSettings'
 import Trades from './pages/Trades'
 
@@ -41,6 +42,13 @@ const ICONS: Record<string, JSX.Element> = {
       <rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5" {...traco} />
       <rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5" {...traco} />
       <rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5" {...traco} />
+    </>
+  ),
+  radar: (
+    <>
+      <circle cx="12" cy="12" r="8.5" {...traco} />
+      <circle cx="12" cy="12" r="4.5" {...traco} />
+      <path d="M12 12l5.5-5.5" {...traco} />
     </>
   ),
   portfolio: (
@@ -92,6 +100,7 @@ const ICONS: Record<string, JSX.Element> = {
 
 const NAV = [
   { to: '/dashboard', label: 'Dashboard', icon: 'dashboard' },
+  { to: '/radar', label: 'Radar', icon: 'radar' },
   { to: '/portfolio', label: 'Portfólio', icon: 'portfolio' },
   { to: '/trades', label: 'Negociações', icon: 'trades' },
   { to: '/manual', label: 'Lançar manual', icon: 'manual' },
@@ -185,6 +194,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={<Navigate to="/dashboard" replace />} />
           <Route path="/dashboard" element={<Dashboard feed={feed} />} />
+          <Route path="/radar" element={<Radar />} />
           <Route path="/portfolio" element={<Portfolio />} />
           <Route path="/trades" element={<Trades />} />
           <Route path="/manual" element={<ManualTrade />} />
