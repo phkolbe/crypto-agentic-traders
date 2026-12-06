@@ -249,7 +249,7 @@ class TestMigracaoNoPostgres:
         versoes = [r["versao"] for r in await _consultar_cru(
             url, "SELECT versao FROM schema_versao ORDER BY versao"
         )]
-        assert versoes == [1, 2]
+        assert versoes == list(range(1, VERSAO_ATUAL + 1))
         (indice,) = await _consultar_cru(
             url, "SELECT indexdef FROM pg_indexes WHERE indexname = 'uq_trades_order_agent'"
         )
