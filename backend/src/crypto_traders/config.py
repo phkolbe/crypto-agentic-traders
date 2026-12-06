@@ -323,6 +323,19 @@ class TradingSettings(BaseModel):
         ),
     )
 
+    # --- Radar (registro das avaliacoes das estrategias) ------------------
+    radar_retention_days: int = Field(
+        default=366,
+        ge=1,
+        le=3660,
+        description=(
+            "Dias de historico das avaliacoes das estrategias (strategy_evaluations). "
+            "366 cobre o periodo maximo das telas (1 ano); a poda roda uma vez por dia. "
+            "Volume: ~23 mil linhas/ano em 1d com 16 pares e 4 estrategias, ~2,2 milhoes "
+            "em 15m, ~34 milhoes em 1m."
+        ),
+    )
+
     # --- Descoberta automatica de pares ("mar aberto") --------------------
     # Vale apenas quando `symbols` esta vazio. Ver `discovery.py` para o que isso
     # muda na camada de seguranca da whitelist.

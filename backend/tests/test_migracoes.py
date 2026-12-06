@@ -286,7 +286,7 @@ class TestMigracaoNoPostgres:
 
         # Segunda rodada do `migrar`: nada a fazer, nada muda.
         assert await _migrar(url) == 0
-        assert len(await _consultar_cru(url, "SELECT 1 FROM schema_versao")) == 2
+        assert len(await _consultar_cru(url, "SELECT 1 FROM schema_versao")) == VERSAO_ATUAL
 
     async def test_trade_repetido_no_banco_antigo_recusa_o_migrar_sem_mudar_nada(
         self, pg, capsys

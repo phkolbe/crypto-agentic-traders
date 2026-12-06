@@ -429,6 +429,7 @@ class TradingConfigOut(MoneyModel):
     market_data_interval_seconds: int
     portfolio_interval_seconds: int
     signal_batch_window_seconds: float
+    radar_retention_days: int
     discovery_min_quote_volume_24h: Decimal
     discovery_max_symbols: int
     discovery_exclude_assets: list[str]
@@ -461,6 +462,7 @@ class TradingConfigIn(BaseModel):
     market_data_interval_seconds: int | None = Field(default=None, ge=5)
     portfolio_interval_seconds: int | None = Field(default=None, ge=5)
     signal_batch_window_seconds: float | None = Field(default=None, ge=0)
+    radar_retention_days: int | None = Field(default=None, ge=1, le=3660)
     discovery_min_quote_volume_24h: Decimal | None = Field(default=None, gt=0)
     discovery_max_symbols: int | None = Field(default=None, ge=1, le=50)
     discovery_exclude_assets: list[str] | None = None
@@ -646,3 +648,147 @@ class BacktestOut(BaseModel):
     summary: BacktestSummaryOut
     equity_curve: list[BacktestEquityPoint]
     trades: list[BacktestTradeOut]
+
+
+# ---------------------------------------------------------------------------
+# Radar (CRYP-101): o registro das avaliacoes das estrategias e o funil das
+# decisoes. Contrato descrito em `docs/RADAR.md`; quem consome e o card "pulso
+# do motor" do Dashboard (CRYP-102) e a tela Radar (CRYP-103).
+
+
+class AvaliacaoOut(BaseModel):
+    """Uma avaliacao de par x estrategia x candle fechado."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    exchange: str
+    symbol: str
+    timeframe: str
+    strategy: str
+    candle_time: AwareDatetime
+    """`open_time` do candle avaliado."""
+    evaluated_at: AwareDatetime
+    result: str
+    """aquecendo | sem_gatilho | perto | janela_estreita | sinal | janela_recusada | erro"""
+    trigger_side: str | None = None
+    """compra | venda: o lado do proximo gatilho que `distance` mede."""
+    distance: float | None = None
+    threshold: float | None = None
+    """O movimento de UM candle tipico, na unidade de `distance`."""
+    distance_unit: str | None = None
+    """pct_preco | pontos_rsi | percent_b"""
+    proximity: float | None = None
+    """`distance / threshold` do gatilho de compra; <= 1 e "perto"."""
+    detail: str | None = None
+    signal_id: str | None = None
+    indicators: dict[str, Any] = Field(default_factory=dict)
+
+
+class UltimoCandleOut(BaseModel):
+    symbol: str
+    timeframe: str
+    open_time: AwareDatetime
+
+
+class UltimoSinalOut(BaseModel):
+    id: str
+    created_at: AwareDatetime
+    symbol: str
+    strategy: str
+    direction: str
+    confidence: float
+    reason: str
+
+
+class ContagemRiscoOut(BaseModel):
+    aprovados: int = 0
+    rejeitados: int = 0
+    motivos: list[MotivoOut] = Field(default_factory=list)
+    """Motivos de rejeicao, do mais frequente ao menos (ate 10)."""
+
+
+class ContagensRadarOut(BaseModel):
+    """Os numeros de um periodo, juntando as quatro fontes."""
+
+    avaliacoes: int
+    por_resultado: dict[str, int]
+    """Uma chave para cada resultado, inclusive os zerados."""
+    gatilhos_tocados: int
+    """Avaliacoes em que o gatilho disparou: `sinal` + `janela_estreita`."""
+    recusas: dict[str, int]
+    """Por motivo: janela_estreita, janela_recusada, aquecendo, erro, risco."""
+    sinais: int
+    sinais_por_direcao: dict[str, int]
+    risco: ContagemRiscoOut
+    ordens_executadas: int
+    ordens_por_lado: dict[str, int]
+
+
+class PulsoOut(BaseModel):
+    """O card "pulso do motor": o motor esta vivo, avaliando, e perto de operar?"""
+
+    inicio: AwareDatetime
+    fim: AwareDatetime
+    timeframe: str
+    estrategias: list[str]
+    ultimo_candle: UltimoCandleOut | None
+    ultima_avaliacao: AvaliacaoOut | None
+    ultimo_sinal: UltimoSinalOut | None
+    contagens: ContagensRadarOut
+    mais_perto: AvaliacaoOut | None
+    """Da matriz atual, a avaliacao de menor `proximity` (gatilho de compra)."""
+
+
+class EtapaFunilOut(BaseModel):
+    etapa: str
+    rotulo: str
+    total: int
+
+
+class GrupoResultadoOut(BaseModel):
+    symbol: str
+    strategy: str
+    result: str
+    total: int
+
+
+class FunilOut(BaseModel):
+    """Do candle avaliado a ordem executada, no periodo."""
+
+    inicio: AwareDatetime
+    fim: AwareDatetime
+    symbol: str | None
+    strategy: str | None
+    etapas: list[EtapaFunilOut]
+    contagens: ContagensRadarOut
+    por_par_estrategia: list[GrupoResultadoOut]
+
+
+class MatrizOut(BaseModel):
+    """A ultima avaliacao de cada par x estrategia no timeframe."""
+
+    timeframe: str
+    estrategias: list[str]
+    """As estrategias configuradas agora (a matriz pode ter linhas de antigas)."""
+    celulas: list[AvaliacaoOut]
+
+
+class CandleRadarOut(MoneyModel):
+    open_time: AwareDatetime
+    open: Decimal
+    high: Decimal
+    low: Decimal
+    close: Decimal
+
+
+class AvaliacoesParOut(MoneyModel):
+    """As avaliacoes de um par no periodo e os candles, para o grafico do Radar."""
+
+    symbol: str
+    timeframe: str
+    inicio: AwareDatetime
+    fim: AwareDatetime
+    truncado: bool
+    """Havia mais avaliacoes ou candles que o `limite`: vieram os mais novos."""
+    avaliacoes: list[AvaliacaoOut]
+    candles: list[CandleRadarOut]

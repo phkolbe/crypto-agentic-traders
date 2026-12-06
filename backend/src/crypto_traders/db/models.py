@@ -390,6 +390,57 @@ class Signal(Base):
     indicators: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
+class StrategyEvaluation(Base):
+    """Uma avaliacao de par x estrategia x candle fechado: o registro do Radar.
+
+    Responde "o motor esta avaliando, e por que nao opera?" (CRYP-101). Antes
+    dela, so o SINAL ia para o banco: a estrategia que avaliava e nao via
+    entrada, que recusava por janela estreita ou que ficava muda por
+    aquecimento deixava rastro apenas no log estruturado, e o sistema em
+    `dry_run` sem operar por semanas era indistinguivel de um motor parado.
+
+    `result` e um valor de `strategies.base.Resultado`; `distance`, `threshold`
+    e `proximity` estao descritos em `strategies.base.Diagnostico`, e o que e
+    "perto" para cada estrategia esta em `strategies/builtin.py` e
+    `docs/RADAR.md`. `signal_id` liga a avaliacao ao sinal que ela produziu (e
+    dele a `risk_events` e `orders`).
+
+    NAO e trilha append-only: e diagnostico, e a retencao
+    (`TradingSettings.radar_retention_days`) apaga as linhas antigas. A chave
+    primaria e a natural e contem `candle_time`, como em `candles`: a mesma
+    avaliacao gravada de novo (candle republicado) sobrescreve a anterior, e a
+    tabela pode virar hypertable sem mudar de chave.
+    """
+
+    __tablename__ = "strategy_evaluations"
+    __table_args__ = (
+        Index("ix_strategy_evaluations_evaluated", "evaluated_at"),
+        Index("ix_strategy_evaluations_candle", "candle_time"),
+    )
+
+    exchange: Mapped[str] = mapped_column(String(32), primary_key=True)
+    symbol: Mapped[str] = mapped_column(String(32), primary_key=True)
+    timeframe: Mapped[str] = mapped_column(String(8), primary_key=True)
+    strategy: Mapped[str] = mapped_column(String(64), primary_key=True)
+    candle_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    """`open_time` do candle fechado que foi avaliado."""
+
+    evaluated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    result: Mapped[str] = mapped_column(String(24))
+    trigger_side: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    """compra | venda: o lado do proximo gatilho que `distance` mede."""
+
+    distance: Mapped[float | None] = mapped_column(Float, nullable=True)
+    threshold: Mapped[float | None] = mapped_column(Float, nullable=True)
+    distance_unit: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    proximity: Mapped[float | None] = mapped_column(Float, nullable=True)
+    """`distance / threshold` do gatilho de COMPRA (<= 1 e "perto"); ordena o ranking."""
+
+    indicators: Mapped[dict] = mapped_column(JSON, default=dict)
+    detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    signal_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
 class RiskEvent(Base):
     """Toda decisao do Risk Manager, incluindo rejeicoes e circuit breaker.
 

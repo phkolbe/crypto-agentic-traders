@@ -198,6 +198,7 @@ export interface TradingConfig {
   market_data_interval_seconds: number
   portfolio_interval_seconds: number
   signal_batch_window_seconds: number
+  radar_retention_days: number
   discovery_min_quote_volume_24h: Money
   discovery_max_symbols: number
   discovery_exclude_assets: string[]

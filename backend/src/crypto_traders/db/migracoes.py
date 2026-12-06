@@ -156,6 +156,16 @@ def _v2_trades_um_por_ordem(connection: Connection) -> None:
         _executar(connection, f"ALTER TABLE trades ADD CONSTRAINT {nome} CHECK ({regra})")
 
 
+def _v3_avaliacoes_das_estrategias(connection: Connection) -> None:
+    """Tabela `strategy_evaluations` (o registro do Radar, CRYP-101).
+
+    O `create_all` que roda antes das migracoes ja cria a tabela ausente; isto
+    garante o mesmo num banco em que ela nao exista por outro caminho, com
+    `checkfirst` (idempotente). Tabela nova e vazia: nada a recusar.
+    """
+    Base.metadata.tables["strategy_evaluations"].create(connection, checkfirst=True)
+
+
 MIGRACOES: tuple[Migracao, ...] = (
     Migracao(1, "linha de base: o schema do create_all ate 09/11/2026", _linha_de_base),
     Migracao(
@@ -163,6 +173,11 @@ MIGRACOES: tuple[Migracao, ...] = (
         "trades: um trade de agente por ordem e CHECK em origin/side/mode; "
         "audit_log: indice (action, timestamp)",
         _v2_trades_um_por_ordem,
+    ),
+    Migracao(
+        3,
+        "strategy_evaluations: cada avaliacao de par x estrategia x candle (Radar)",
+        _v3_avaliacoes_das_estrategias,
     ),
 )
 VERSAO_ATUAL = MIGRACOES[-1].versao
