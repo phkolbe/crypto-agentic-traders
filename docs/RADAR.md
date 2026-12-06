@@ -1,0 +1,155 @@
+# Radar — o registro das avaliações e as rotas de leitura
+
+> CRYP-101 (06/12/2026). Base do card "pulso do motor" no Dashboard (CRYP-102), da tela
+> Radar (CRYP-103) e do alerta de silêncio (CRYP-104).
+
+## Por quê
+
+O sistema em `dry_run` ficou semanas sem operar e não havia como saber, pela tela, se era
+defeito. Só o **sinal** ia para o banco: quando uma estratégia avaliava um par e não via
+entrada, recusava por janela estreita ou ficava muda por aquecimento, o rastro ficava só no
+log estruturado (Grafana). "O motor avaliou e não viu entrada" era indistinguível de "o motor
+parou".
+
+## O registro: `strategy_evaluations`
+
+O agente de estratégia grava **uma linha por par × estratégia × candle fechado**, para cada
+estratégia configurada — inclusive a que ainda não aqueceu, a janela recusada e a estratégia
+que levantou exceção. Chave primária natural `(exchange, symbol, timeframe, strategy,
+candle_time)`: o mesmo candle republicado sobrescreve a avaliação anterior.
+
+| Coluna | O que é |
+|---|---|
+| `candle_time` | `open_time` do candle fechado avaliado |
+| `evaluated_at` | quando o motor avaliou |
+| `result` | ver a tabela de resultados abaixo |
+| `trigger_side` | `compra` ou `venda`: o lado do próximo gatilho que `distance` mede |
+| `distance` | o que falta para esse gatilho, na unidade `distance_unit` (0 em `sinal` e `janela_estreita`) |
+| `threshold` | o movimento de **um candle típico**, na mesma unidade |
+| `distance_unit` | `pct_preco` (% do fechamento), `pontos_rsi` ou `percent_b` |
+| `proximity` | `max(0, distance) / threshold`, só para gatilho de compra; ≤ 1 é "perto" |
+| `indicators` | os indicadores da estratégia naquele candle (JSON), mais os da distância (`preco_gatilho`, `rsi_alvo`, `percent_b_alvo`, `largura`/`piso`, `barrado_pela_tendencia`) |
+| `detail` | a frase que explica o resultado |
+| `signal_id` | o sinal que a avaliação gerou (e dele, `risk_events` e `orders`) |
+
+### Resultados
+
+| `result` | Quando |
+|---|---|
+| `aquecendo` | candles insuficientes para o aquecimento da estratégia, ou indicador ainda sem valor |
+| `sem_gatilho` | avaliou e o gatilho de compra está longe, ou o próximo gatilho é de venda |
+| `perto` | sem sinal, mas um candle típico basta para o gatilho de compra |
+| `janela_estreita` | o gatilho de compra disparou e o piso `MIN_WINDOW_WIDTH` recusou |
+| `sinal` | saiu sinal (compra ou venda); `signal_id` preenchido |
+| `janela_recusada` | a janela de candles foi recusada antes de avaliar (hoje: `open_time` repetido) |
+| `erro` | a estratégia levantou exceção |
+
+O MACD que cruza para cima com o preço abaixo da EMA de tendência fica em `sem_gatilho`, com
+`indicators.barrado_pela_tendencia = 1` e o motivo em `detail`.
+
+### O que é "perto" (decisão do Paulo, 06/12/2026)
+
+**Um candle típico basta.** A distância até o gatilho de **compra** é comparada com o
+movimento médio de **um** candle da própria grandeza, no próprio par e timeframe. Só a compra
+conta: a venda só fecha posição e, sem posição, nunca vira ordem.
+
+| Estratégia | Distância até a compra | Um candle típico |
+|---|---|---|
+| `ma_crossover` | o fechamento do próximo candle que cruza a média rápida sobre a lenta, em % do fechamento atual | `relative_move(close, slow)` em % (média de Wilder de \|Δ\|/preço) |
+| `macd_trend` | o fechamento do próximo candle que cruza o MACD sobre a linha de sinal **e** fica acima da EMA de tendência, em % | idem |
+| `rsi_reversion` | \|RSI − `oversold`\| em pontos (na sobrevenda: falta voltar acima de 30; fora: falta cair até 30) | média de \|ΔRSI\| nos últimos `period` candles |
+| `bollinger_reversion` | \|%B\| (até a banda inferior) | média de \|Δ%B\| nos últimos `period` candles |
+
+Nas duas de cruzamento o fechamento-alvo sai em forma fechada, porque a EMA (e a SMA) do
+próximo candle é linear no próximo fechamento; o teste confere que um tico acima do alvo
+compra e um tico abaixo não. Com as médias já cruzadas para cima não existe compra antes de
+uma venda: a distância medida é a da venda, e a avaliação nunca é "perto".
+
+### Paridade com o backtest
+
+`Strategy.evaluate` (o caminho do backtest) é `diagnose(..., medir_distancia=False).signal`:
+a decisão é o mesmo código, e a distância não é calculada. `test_radar.py` compara
+`evaluate` e `diagnose` sinal a sinal nas quatro estratégias; `test_paridade_backtest.py` e
+`test_backtest_fiel.py` seguem verdes sem números mudados. O backtest não grava avaliações.
+
+### Retenção
+
+`TradingSettings.radar_retention_days` — configuração de **negócio**, no banco, editável na
+tela de Configuração (Cadência → "Histórico do Radar"). Padrão **366 dias** (o período máximo
+das telas). O agente poda uma vez por dia (a primeira no primeiro candle depois de subir),
+apagando os candles mais velhos que a retenção. Volume com 16 pares × 4 estratégias: ~23 mil
+linhas/ano em 1d, ~2,2 milhões em 15m, ~34 milhões em 1m.
+
+A tabela **não** é append-only (é diagnóstico, e a poda apaga). O usuário da aplicação recebe
+SELECT/INSERT/UPDATE/DELETE pelo `migrar`, como nas demais tabelas. Migração 3.
+
+## As rotas (contrato)
+
+Todas `GET`, só leitura, sob `/api`. **Período** como nas outras telas
+(`frontend/src/api/periodo.ts`): `days` até agora, ou `start`/`end` em ISO-8601 (sem fuso =
+UTC), no máximo 1 ano; janela invertida ou maior que 1 ano é **422**. As contagens de
+avaliações usam `evaluated_at`; o recorte de um par usa `candle_time`. Datas saem em ISO-8601
+com fuso; dinheiro (preços de candle) sai como string.
+
+Objeto **Avaliacao** (usado em várias respostas): `exchange`, `symbol`, `timeframe`,
+`strategy`, `candle_time`, `evaluated_at`, `result`, `trigger_side`, `distance`, `threshold`,
+`distance_unit`, `proximity`, `detail`, `signal_id`, `indicators`.
+
+Objeto **Contagens**:
+
+| Campo | O que é |
+|---|---|
+| `avaliacoes` | total de avaliações no período |
+| `por_resultado` | `{resultado: total}`, com as sete chaves sempre presentes |
+| `gatilhos_tocados` | `sinal` + `janela_estreita` |
+| `recusas` | `{janela_estreita, janela_recusada, aquecendo, erro, risco}` (`risco` = sinais rejeitados pelo Risco) |
+| `sinais`, `sinais_por_direcao` | de `signals`, `{long: n, flat: n}` |
+| `risco` | `{aprovados, rejeitados, motivos: [{motivo, total, exemplo}]}` (motivo canônico, até 10) |
+| `ordens_executadas`, `ordens_por_lado` | de `orders` com status `filled` ou `partially_filled`, `{buy: n, sell: n}` |
+
+### `GET /api/radar/pulso` — o card do Dashboard (CRYP-102)
+
+Parâmetros: `days` (padrão **1**), `start`, `end`.
+
+| Campo | O que é |
+|---|---|
+| `inicio`, `fim` | o período das contagens |
+| `timeframe`, `estrategias` | a configuração vigente |
+| `ultimo_candle` | `{symbol, timeframe, open_time}` do candle fechado mais novo no timeframe, ou `null` |
+| `ultima_avaliacao` | a Avaliacao mais nova (qualquer par), ou `null` |
+| `ultimo_sinal` | `{id, created_at, symbol, strategy, direction, confidence, reason}`, ou `null` |
+| `contagens` | Contagens do período |
+| `mais_perto` | da matriz atual, a Avaliacao de menor `proximity` (gatilho de compra), ou `null` |
+
+### `GET /api/radar/funil` — o funil das decisões (CRYP-103)
+
+Parâmetros: `days` (padrão **30**), `start`, `end`, `symbol`, `strategy` (os filtros valem
+para as quatro fontes).
+
+| Campo | O que é |
+|---|---|
+| `inicio`, `fim`, `symbol`, `strategy` | o recorte |
+| `etapas` | `[{etapa, rotulo, total}]`, cada uma contida na anterior: `avaliacoes`, `avaliadas` (sem aquecendo, janela recusada nem erro), `perto_ou_gatilho`, `gatilhos_tocados`, `sinais`, `aprovados_risco`, `ordens_executadas` |
+| `contagens` | Contagens do período |
+| `por_par_estrategia` | `[{symbol, strategy, result, total}]` |
+
+As três últimas etapas vêm de `signals`, `risk_events` e `orders`, e por isso contam também o
+que aconteceu antes de o registro existir.
+
+### `GET /api/radar/matriz` — par × estratégia agora (CRYP-103)
+
+Parâmetro: `timeframe` (padrão: o configurado).
+
+Resposta: `{timeframe, estrategias, celulas: [Avaliacao]}` — a última avaliação de cada par ×
+estratégia. Pode trazer par ou estratégia que saiu da configuração (a linha fica até a
+retenção); `estrategias` diz as ativas e `candle_time` diz se a célula é de hoje.
+
+### `GET /api/radar/avaliacoes` — o gráfico de um par (CRYP-103)
+
+Parâmetros: `symbol` (**obrigatório**, ex.: `BTC/USDC`), `days` (padrão 30), `start`, `end`,
+`timeframe` (padrão: o configurado), `strategy`, `limite` (padrão 5000, máximo 20000).
+
+Resposta: `{symbol, timeframe, inicio, fim, truncado, avaliacoes: [Avaliacao], candles:
+[{open_time, open, high, low, close}]}`, em ordem cronológica. Acima de `limite` vêm os mais
+novos e `truncado` é `true`. `indicators.preco_gatilho` (MA e MACD) é o preço que dispararia o
+gatilho no próximo candle — a linha de gatilho do gráfico.
