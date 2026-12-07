@@ -87,6 +87,8 @@ export interface PulsoRadar {
   } | null
   contagens: Contagens
   mais_perto: Avaliacao | null
+  /** Folga do alerta de silencio no timeframe, em segundos (CRYP-104). */
+  folga_alerta_segundos: number
 }
 
 export const radarApi = {

@@ -49,7 +49,7 @@ from ...radar import (
     simular_entrada,
 )
 from ...silencio import ACOES as ACOES_DO_SILENCIO
-from ...silencio import episodio_do_registro, prazo_do_alerta
+from ...silencio import episodio_do_registro, folga_do_alerta, prazo_do_alerta
 from ...strategies import Resultado
 from ..deps import db_session, settings_dep
 from ..schemas import (
@@ -189,6 +189,8 @@ async def radar_pulso(
     configurado; `ultima_avaliacao` e `ultimo_sinal`, os mais novos de qualquer
     par. `mais_perto` sai da matriz atual (a ultima avaliacao de cada par x
     estrategia no timeframe), pela menor proximidade do gatilho de compra.
+    `folga_alerta_segundos` e a folga do alerta de silencio no timeframe: o card
+    acusa candle atrasado com a mesma regra do alerta (CRYP-104).
     """
     trading = settings_dep(request).trading
     inicio, fim = periodo(days, start, end)
@@ -228,6 +230,11 @@ async def radar_pulso(
         ),
         contagens=contagens,
         mais_perto=_avaliacao(perto) if perto is not None else None,
+        folga_alerta_segundos=int(
+            folga_do_alerta(
+                _passo(trading.timeframe), trading.radar_silence_slack_pct
+            ).total_seconds()
+        ),
     )
 
 

@@ -121,6 +121,7 @@ Parâmetros: `days` (padrão **1**), `start`, `end`.
 | `ultimo_sinal` | `{id, created_at, symbol, strategy, direction, confidence, reason}`, ou `null` |
 | `contagens` | Contagens do período |
 | `mais_perto` | da matriz atual, a Avaliacao de menor `proximity` (gatilho de compra), ou `null` |
+| `folga_alerta_segundos` | a folga do alerta de silêncio no timeframe (CRYP-104), que o veredito usa |
 
 #### O veredito do card (CRYP-102, decisão do Paulo, 06/12/2026)
 
@@ -140,8 +141,11 @@ Período próprio, padrão **24h** (em 1d, a última rodada). As regras moram em
 | ok | `perto` ou `janela_estreita`, sem sinal | "Motor funcionando, perto de entrar: N avaliações a um candle típico do gatilho" |
 | ok | o resto | "Motor funcionando, sem entrada que valha a pena" |
 
-**Folga** = 5% do timeframe, no mínimo 5 min (1d: 1h12; 4h: 12 min; 1h e 1m: 5 min). O
-candle de 1d fecha à 0h UTC (21h em Brasília): às 22h12 sem candle novo, o card fica vermelho.
+**Folga** = a do alerta de silêncio (`folga_alerta_segundos`, CRYP-104): % do candle editada em
+Configurações, padrão 2 h no 1d, piso de 15 min (4h: 20 min; 1h: 15 min). Era 5% do timeframe
+(1h12 no 1d) até 07/12/2026, quando o Paulo decidiu alinhar o card ao alerta: o card fica
+vermelho no mesmo instante em que o alerta sai. O candle de 1d fecha à 0h UTC (21h em
+Brasília): às 23h sem candle novo, o card fica vermelho e o alerta sai.
 As regras de defeito olham o relógio; as de atenção e ok, o período do card.
 
 ### `GET /api/radar/funil` — o funil das decisões (CRYP-103)

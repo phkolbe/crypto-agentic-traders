@@ -9,7 +9,10 @@
  * sistema. As regras foram decididas pelo Paulo em 06/12/2026:
  *
  * - **Candle atrasado** = passou do fechamento esperado do proximo candle mais
- *   uma folga de 5% do timeframe (no minimo 5 min). Em 1d: 1h12.
+ *   a folga do alerta de silencio (`folga_alerta_segundos`, da rota). Era 5% do
+ *   timeframe (1h12 no 1d); desde 07/12/2026 (decisao do Paulo, CRYP-104) e a
+ *   mesma folga do alerta, editada em Configuracoes: 2 h no 1d, piso de 15 min.
+ *   O card fica vermelho no mesmo instante em que o alerta sai.
  * - Ordem de prioridade (a primeira que valer e a mostrada): sem candle,
  *   candle atrasado, candle sem avaliacao (defeito); erro ou janela recusada no
  *   periodo, tudo aquecendo (atencao); sinal, perto, sem entrada (ok).
@@ -36,11 +39,6 @@ export function duracaoDoTimeframe(timeframe: string): number | null {
   if (!casado) return null
   const n = Number(casado[1])
   return n > 0 ? n * UNIDADE_MS[casado[2]!]! : null
-}
-
-/** A folga antes de acusar candle atrasado: 5% do timeframe, no minimo 5 min. */
-export function folgaDoTimeframe(duracaoMs: number): number {
-  return Math.max(5 * MINUTO_MS, duracaoMs * 0.05)
 }
 
 export type NivelDoVeredito = 'defeito' | 'atencao' | 'ok' | 'neutro'
@@ -80,7 +78,8 @@ export function vereditoDoPulso(pulso: PulsoRadar, agora: Date): Veredito {
     return { nivel: 'defeito', frase: `Motor sem dados: nenhum candle ${pulso.timeframe} gravado` }
   }
   if (duracao !== null) {
-    const folga = folgaDoTimeframe(duracao)
+    // A mesma folga do alerta de silencio: card e alerta acusam juntos.
+    const folga = pulso.folga_alerta_segundos * 1000
     const abertura = new Date(candle.open_time).getTime()
     const fechamento = abertura + duracao
     const proximoFechamento = fechamento + duracao

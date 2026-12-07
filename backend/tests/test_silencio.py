@@ -368,6 +368,9 @@ class TestPrazoMudadoPelaTela:
             assert ruim.status_code == 422
             corpo = (await http.get("/api/radar/silencios", params={"days": 30})).json()
             assert corpo["prazo_alerta_segundos"] == 36 * 3600
+            # O card do pulso acusa com a mesma folga (12 h = 50% de 1d).
+            pulso = (await http.get("/api/radar/pulso")).json()
+            assert pulso["folga_alerta_segundos"] == 12 * 3600
 
         async with session_scope(cfg) as session:
             rastro = (
@@ -553,6 +556,8 @@ class TestVisivelNasTelas:
             assert [a["tipo"] for a in curto["alertas"]] == ["silence_no_evaluations"]
             assert curto["alerta_aberto"]["detalhe"] == "motor parado"
             assert curto["prazo_alerta_segundos"] == pytest.approx(26 * 3600, abs=10)
+            pulso = (await http.get("/api/radar/pulso")).json()
+            assert pulso["folga_alerta_segundos"] == pytest.approx(2 * 3600, abs=10)
 
             longo = (await http.get("/api/radar/silencios", params={"days": 60})).json()
             assert [a["tipo"] for a in longo["alertas"]] == [
