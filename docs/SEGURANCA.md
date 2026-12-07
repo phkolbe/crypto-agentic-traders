@@ -1558,6 +1558,22 @@ a imagem em todo PR; e o `implantar.sh` volta sozinho para a versão anterior se
 nova não fica saudável ou deixa a trava aberta — em `live`, com migração aplicada,
 a volta é manual, porque restaurar o dump apagaria ordens reais gravadas depois dele.
 
+**Atualização em 07/12/2026 — o alerta de silêncio do motor (CRYP-104).** O watchdog
+olha a vida dos agentes, e o vigia, o contêiner; nenhum dos dois olhava o **resultado**:
+um coletor vivo e batendo que não grava candle (exchange fora, rede, limite de
+requisições) ou uma estratégia viva que não avalia passavam por saudáveis. Hoje o
+ciclo do watchdog confere no banco o candle mais novo e o último candle avaliado e
+avisa quando um dos dois passa de **um candle mais a folga** (26 h no 1d; a folga é
+negócio, `TradingSettings.radar_silence_slack_pct`, na tela Configurações). Um aviso
+quando o silêncio começa e outro quando o fluxo volta, com o estado no `audit_log`
+(reinício no meio não repete); carência de 10 min depois de subir, de voltar da
+suspensão, de trocar o timeframe e de retomar um agente; agente pausado ou desistido
+não alerta (a pausa é escolha; a desistência, o watchdog já avisou). Contrato em
+[`RADAR.md`](RADAR.md), desenho em `silencio.py`. **O limite não muda:** o alerta roda
+dentro do processo. Processo travado, contêiner parado ou notebook dormindo não avisam
+nada por aqui — isso continua sendo do `crypto-vigia` e do `VIGIA_URL`, e com os canais
+de e-mail e WhatsApp desligados (CRYP-109) o aviso só aparece no feed e no Radar.
+
 **O que continua descoberto:** a tarefa roda no **logon do operador**. Cobrir a
 máquina sem usuário conectado exige marcar "executar mesmo sem usuário conectado"
 e digitar a senha no Agendador — decisão do dono da conta. Até lá, logoff ou
