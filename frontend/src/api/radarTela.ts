@@ -109,7 +109,17 @@ export interface Silencios {
   registro_desde: string | null
   ultimo_candle: string | null
   silencios: Silencio[]
-  alertas: { criado_em: string; tipo: string; detalhe: string }[]
+  alertas: AlertaRadar[]
+  /** Prazo do alerta de silencio no timeframe (CRYP-104): um candle mais a folga. */
+  prazo_alerta_segundos: number
+  /** O episodio de silencio em curso, ou `null`. */
+  alerta_aberto: AlertaRadar | null
+}
+
+export interface AlertaRadar {
+  criado_em: string
+  tipo: string
+  detalhe: string
 }
 
 // ---------------------------------------------------------------------------
@@ -387,4 +397,73 @@ export function fraseDoSilencio(s: Silencio): string {
   return s.em_curso
     ? `${n} gravado${s.candles > 1 ? 's' : ''} sem avaliação, até agora — o agente de estratégia parou`
     : `${n} gravado${s.candles > 1 ? 's' : ''} que nenhuma estratégia avaliou`
+}
+
+// ---------------------------------------------------------------------------
+// Alerta de silencio (CRYP-104)
+// ---------------------------------------------------------------------------
+/** Piso da folga: espelha `silencio.PISO_DA_FOLGA` do backend. */
+export const PISO_DA_FOLGA_MS = 15 * 60_000
+
+/**
+ * Prazo do alerta de silencio em ms: um candle inteiro mais a folga, que e
+ * `folgaPct`% do candle com piso de 15 min (decisao do Paulo, 07/12/2026).
+ * Espelha `silencio.prazo_do_alerta`; `null` com timeframe ou folga invalidos.
+ * A tela Configuracoes usa isto para mostrar, ANTES de aplicar, o prazo que a
+ * folga digitada da no timeframe digitado.
+ */
+export function prazoDoAlerta(timeframe: string, folgaPct: string | number): number | null {
+  const passo = msDoTimeframe(timeframe.trim())
+  if (!passo) return null
+  const texto = String(folgaPct).trim().replace(',', '.')
+  const pct = texto === '' ? Number.NaN : Number(texto)
+  if (!Number.isFinite(pct) || pct < 0 || pct > 100) return null
+  return passo + Math.max((passo * pct) / 100, PISO_DA_FOLGA_MS)
+}
+
+/** "26 h", "4 h 20 min", "30 min"; de 48 h para cima, "2 d 3 h". Espelha `silencio.duracao`. */
+export function duracaoDoPrazo(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 60_000))
+  const dias = total >= 48 * 60 ? Math.floor(total / 1440) : 0
+  const resto = total - dias * 1440
+  const horas = Math.floor(resto / 60)
+  const minutos = resto % 60
+  if (dias > 0) return horas > 0 ? `${dias} d ${horas} h` : `${dias} d`
+  if (horas > 0) return minutos > 0 ? `${horas} h ${minutos} min` : `${horas} h`
+  return `${minutos} min`
+}
+
+/** A frase que a tela Configuracoes mostra sob o campo da folga. */
+export function fraseDoPrazo(timeframe: string, folgaPct: string | number): string {
+  const prazo = prazoDoAlerta(timeframe, folgaPct)
+  if (prazo === null) {
+    return msDoTimeframe(timeframe.trim())
+      ? 'Folga inválida: use um número de 0 a 100.'
+      : `Timeframe "${timeframe}" desconhecido: o prazo não pode ser calculado.`
+  }
+  const folga = prazo - msDoTimeframe(timeframe.trim())
+  return (
+    `No ${timeframe.trim()}: alerta depois de ${duracaoDoPrazo(prazo)} sem candle novo ou sem ` +
+    `avaliação (um candle + folga de ${duracaoDoPrazo(folga)}).`
+  )
+}
+
+const ROTULO_DO_ALERTA: Record<string, string> = {
+  circuit_breaker_tripped: 'Circuit breaker armado',
+  circuit_breaker_reset: 'Circuit breaker rearmado',
+  silence_no_candles: 'Motor sem candle novo',
+  silence_no_evaluations: 'Candles chegando, motor sem avaliar',
+  silence_resolved: 'Fluxo do motor voltou',
+}
+
+/** O nome de um alerta do Radar; tipo novo aparece cru em vez de virar outro. */
+export function rotuloDoAlerta(tipo: string): string {
+  return ROTULO_DO_ALERTA[tipo] ?? tipo
+}
+
+/** Classe do item: a volta do fluxo e o rearme sao boas noticias, nao alarme. */
+export function classeDoAlerta(tipo: string): string {
+  return tipo === 'silence_resolved' || tipo === 'circuit_breaker_reset'
+    ? 'feed-item alert-ok'
+    : 'feed-item alert'
 }
