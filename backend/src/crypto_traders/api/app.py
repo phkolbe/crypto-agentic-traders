@@ -73,7 +73,7 @@ def create_app(orchestrator: Orchestrator | None = None) -> FastAPI:
     app = FastAPI(
         title="crypto-agentic-traders",
         description=DESCRIPTION,
-        version="0.5.0",
+        version="0.5.1",
         lifespan=lifespan,
     )
     app.state.orchestrator = orchestrator

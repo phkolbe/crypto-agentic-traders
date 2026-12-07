@@ -739,6 +739,9 @@ class PulsoOut(BaseModel):
     contagens: ContagensRadarOut
     mais_perto: AvaliacaoOut | None
     """Da matriz atual, a avaliacao de menor `proximity` (gatilho de compra)."""
+    folga_alerta_segundos: int
+    """A folga do alerta de silencio no timeframe (CRYP-104): o card acusa defeito no
+    mesmo instante em que o alerta sai (um candle mais esta folga)."""
 
 
 class EtapaFunilOut(BaseModel):

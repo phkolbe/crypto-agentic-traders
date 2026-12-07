@@ -117,7 +117,6 @@ import {
   CAMINHO_DO_RADAR,
   duracaoDoTimeframe,
   fechamentoDoCandle,
-  folgaDoTimeframe,
   frasePertoDoGatilho,
   haQuanto,
   recusasDoPeriodo,
@@ -2231,6 +2230,8 @@ const pulsoMedido: PulsoRadar = {
   },
   contagens: contagensDoPulso(),
   mais_perto: nearMedido,
+  // O que a rota devolve com a folga padrao (8,34% de 1d, CRYP-104).
+  folga_alerta_segundos: 7205,
 }
 const comContagens = (mudar: Partial<Contagens>, resultados: Partial<Contagens['por_resultado']>) =>
   vereditoDoPulso({ ...pulsoMedido, contagens: contagensDoPulso(mudar, resultados) }, MEDIDO_EM)
@@ -2244,14 +2245,6 @@ verifica(
   'timeframe desconhecido nao inventa duracao',
   duracaoDoTimeframe('1M') === null && duracaoDoTimeframe('') === null,
 )
-verifica(
-  'folga de 5% do timeframe: 1d = 1h12, 4h = 12 min',
-  folgaDoTimeframe(86400e3) === 72 * 60e3 && folgaDoTimeframe(4 * 3600e3) === 12 * 60e3,
-)
-verifica(
-  'folga minima de 5 min: 1m e 1h',
-  folgaDoTimeframe(60e3) === 5 * 60e3 && folgaDoTimeframe(3600e3) === 5 * 60e3,
-)
 
 const real = vereditoDoPulso(pulsoMedido, MEDIDO_EM)
 verifica(
@@ -2261,9 +2254,10 @@ verifica(
 )
 
 // Par do defeito: o candle de 05/12 fecha 06/12 0h UTC; o proximo, 07/12 0h.
-// Com 1h12 de folga, 01:12 ainda e "em dia" e 01:13 ja e "parado".
-const noLimite = vereditoDoPulso(pulsoMedido, new Date('2026-12-07T01:12:00Z'))
-const atrasado = vereditoDoPulso(pulsoMedido, new Date('2026-12-07T01:13:00Z'))
+// Com a folga do alerta (2 h no 1d), 02:00 ainda e "em dia" e 02:01 ja e
+// "parado" -- o mesmo instante em que o alerta de silencio sai (26 h).
+const noLimite = vereditoDoPulso(pulsoMedido, new Date('2026-12-07T02:00:00Z'))
+const atrasado = vereditoDoPulso(pulsoMedido, new Date('2026-12-07T02:01:00Z'))
 verifica('candle no limite da folga ainda nao e defeito', noLimite.nivel === 'ok', JSON.stringify(noLimite))
 verifica(
   'candle atrasado alem da folga e defeito, com as duas horas',
@@ -2289,7 +2283,11 @@ verifica(
   'candle recem-chegado ainda nao avaliado, dentro da folga: ok',
   vereditoDoPulso(candleNovo, new Date('2026-12-07T00:30:00Z')).nivel === 'ok',
 )
-const semAvaliar = vereditoDoPulso(candleNovo, new Date('2026-12-07T01:13:00Z'))
+verifica(
+  'com a folga do alerta, 1h13 depois do fechamento ainda e o motor trabalhando',
+  vereditoDoPulso(candleNovo, new Date('2026-12-07T01:13:00Z')).nivel === 'ok',
+)
+const semAvaliar = vereditoDoPulso(candleNovo, new Date('2026-12-07T02:01:00Z'))
 verifica(
   'candle chegou e o motor nao avaliou alem da folga: defeito',
   semAvaliar.nivel === 'defeito' &&
@@ -2526,6 +2524,27 @@ verifica(
     fonteRadarSilencio.includes('dados.prazo_alerta_segundos') &&
     fonteRadarSilencio.includes('dados.alerta_aberto') &&
     !fonteRadarSilencio.includes("'Circuit breaker armado'"),
+)
+
+verifica(
+  'card e alerta acusam no mesmo instante: fechamento + prazo do alerta (26 h no 1d)',
+  (() => {
+    const fechou = Date.parse('2026-12-06T00:00:00Z')
+    const prazo = prazoDoAlerta('1d', '8.34')!
+    const antes = vereditoDoPulso(pulsoMedido, new Date(fechou + prazo - 1000))
+    const depois = vereditoDoPulso(pulsoMedido, new Date(fechou + prazo + 1000))
+    return antes.nivel === 'ok' && depois.nivel === 'defeito'
+  })(),
+)
+verifica(
+  'a folga do card vem da rota (a editada em Configuracoes), nao de uma conta propria',
+  fonteSemComentarios('api', 'pulso.ts').includes('pulso.folga_alerta_segundos * 1000') &&
+    !/0\.05/.test(fonteSemComentarios('api', 'pulso.ts')),
+)
+verifica(
+  'folga maior em Configuracoes adia o vermelho do card',
+  vereditoDoPulso({ ...pulsoMedido, folga_alerta_segundos: 12 * 3600 }, new Date('2026-12-07T06:00:00Z'))
+    .nivel === 'ok',
 )
 
 // ===========================================================================
