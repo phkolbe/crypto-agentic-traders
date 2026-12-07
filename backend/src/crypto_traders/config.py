@@ -75,6 +75,7 @@ RETIRED_ENV_KEYS = frozenset(
         "PAPER_SLIPPAGE_PCT",
         # Radar (nunca morou no .env; nasceu no banco, e la fica)
         "RADAR_RETENTION_DAYS",
+        "RADAR_SILENCE_SLACK_PCT",
         # Limites de risco (todo o prefixo RISK_)
         "RISK_MAX_ORDER_NOTIONAL",
         "RISK_MAX_ORDER_PCT_PORTFOLIO",
