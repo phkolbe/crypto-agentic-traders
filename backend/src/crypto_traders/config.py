@@ -75,6 +75,7 @@ RETIRED_ENV_KEYS = frozenset(
         "PAPER_SLIPPAGE_PCT",
         # Radar (nunca morou no .env; nasceu no banco, e la fica)
         "RADAR_RETENTION_DAYS",
+        "RADAR_SILENCE_SLACK_PCT",
         # Limites de risco (todo o prefixo RISK_)
         "RISK_MAX_ORDER_NOTIONAL",
         "RISK_MAX_ORDER_PCT_PORTFOLIO",
@@ -335,6 +336,17 @@ class TradingSettings(BaseModel):
             "366 cobre o periodo maximo das telas (1 ano); a poda roda uma vez por dia. "
             "Volume: ~23 mil linhas/ano em 1d com 16 pares e 4 estrategias, ~2,2 milhoes "
             "em 15m, ~34 milhoes em 1m."
+        ),
+    )
+    radar_silence_slack_pct: Decimal = Field(
+        default=Decimal("8.34"),
+        ge=0,
+        le=100,
+        description=(
+            "Folga do alerta de silencio (CRYP-104), em % do candle: o alerta sai quando "
+            "nenhum candle novo, ou nenhuma avaliacao, chega em um candle inteiro mais esta "
+            "folga, com piso de 15 min. 8,34% = 2 h no 1d (prazo de 26 h); 4h: 4h20; "
+            "1h: 1h15; 15m: 30 min. Ver `silencio.prazo_do_alerta`."
         ),
     )
 

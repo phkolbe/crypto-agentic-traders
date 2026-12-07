@@ -14,7 +14,7 @@ motor" (CRYP-102) e a tela Radar (CRYP-103) consomem:
 - `GET /api/radar/e-se` -- "E se tivesse comprado?": o resultado, apos as taxas,
   das entradas recusadas, com os candles seguintes (CRYP-103);
 - `GET /api/radar/silencios` -- trechos sem candle ou sem avaliacao, e os
-  alertas do periodo (CRYP-103; o CRYP-104 acrescenta o alerta de silencio).
+  alertas do periodo (CRYP-103), com o alerta de silencio do CRYP-104.
 
 Periodo como nas outras telas (`frontend/src/api/periodo.ts`): `days` ate agora
 ou `start`/`end` em ISO-8601, no maximo 1 ano, com 422 para janela invertida ou
@@ -48,6 +48,8 @@ from ...radar import (
     silencios_de_motor,
     simular_entrada,
 )
+from ...silencio import ACOES as ACOES_DO_SILENCIO
+from ...silencio import episodio_do_registro, prazo_do_alerta
 from ...strategies import Resultado
 from ..deps import db_session, settings_dep
 from ..schemas import (
@@ -555,10 +557,12 @@ async def radar_silencios(
     nenhum par gravou; `motor`, candles gravados que nenhuma estrategia avaliou,
     contados so depois do primeiro candle avaliado (`registro_desde`). O candle
     tem ate `min(timeframe, 15 min)` depois do fechamento para chegar e ser
-    avaliado. Alertas: circuit breaker armado e rearmado (o CRYP-104 acrescenta
-    o alerta de silencio).
+    avaliado. Alertas: circuit breaker armado e rearmado, e o alerta de silencio
+    do CRYP-104 (`silence_*`, do `audit_log`), com o prazo dele no timeframe e o
+    episodio em curso, se houver.
     """
-    alvo_tf = timeframe or settings_dep(request).trading.timeframe
+    config = settings_dep(request).trading
+    alvo_tf = timeframe or config.timeframe
     passo = _passo(alvo_tf)
     inicio, fim = periodo(days, start, end)
     radar = RadarRepository(session)
@@ -575,6 +579,20 @@ async def radar_silencios(
     )
     silencios.sort(key=lambda s: s.inicio, reverse=True)
     eventos = await radar.circuit_breaker_events(inicio, fim)
+    alertas = [
+        AlertaRadarOut(
+            criado_em=_utc(e.created_at),
+            tipo=e.event_type,
+            detalhe="; ".join(str(m) for m in (e.reasons or [])) or e.event_type,
+        )
+        for e in eventos
+    ]
+    alertas += [
+        _alerta_de_silencio(row)
+        for row in await radar.alertas_de_silencio(ACOES_DO_SILENCIO, inicio, fim)
+    ]
+    alertas.sort(key=lambda a: a.criado_em, reverse=True)
+    ultimo = await radar.ultimo_alerta_de_silencio(ACOES_DO_SILENCIO)
     return SilenciosOut(
         inicio=inicio,
         fim=fim,
@@ -582,12 +600,13 @@ async def radar_silencios(
         registro_desde=desde,
         ultimo_candle=tempos[-1] if tempos else None,
         silencios=[SilencioOut(**asdict(s)) for s in silencios],
-        alertas=[
-            AlertaRadarOut(
-                criado_em=_utc(e.created_at),
-                tipo=e.event_type,
-                detalhe="; ".join(str(m) for m in (e.reasons or [])) or e.event_type,
-            )
-            for e in eventos
-        ],
+        alertas=alertas,
+        prazo_alerta_segundos=int(
+            prazo_do_alerta(passo, config.radar_silence_slack_pct).total_seconds()
+        ),
+        alerta_aberto=_alerta_de_silencio(ultimo) if episodio_do_registro(ultimo) else None,
     )
+
+
+def _alerta_de_silencio(row) -> AlertaRadarOut:
+    return AlertaRadarOut(criado_em=_utc(row.timestamp), tipo=row.action, detalhe=row.detail or "")

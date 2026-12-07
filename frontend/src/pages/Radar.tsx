@@ -5,10 +5,13 @@ import { dateTime, price } from '../api/format'
 import { chaveDoPeriodo, parametrosDoPeriodo, rotuloDoPeriodo, type Periodo } from '../api/periodo'
 import {
   celulaDefasada,
+  classeDoAlerta,
   duracao,
+  duracaoDoPrazo,
   faltaParaGatilho,
   fraseDoGrupo,
   fraseDoSilencio,
+  rotuloDoAlerta,
   gradeDaMatriz,
   graficoDoPar,
   instanteDoCandle,
@@ -485,7 +488,9 @@ function BlocoSilencios({ dados }: { dados: Silencios }) {
           Timeframe {dados.timeframe}. Último candle gravado:{' '}
           {dados.ultimo_candle ? instanteDoCandle(dados.ultimo_candle, dados.timeframe) : 'nenhum'}. Registro das avaliações
           desde: {dados.registro_desde ? instanteDoCandle(dados.registro_desde, dados.timeframe) : 'ainda sem avaliação'}{' '}
-          (antes disso não há como medir o motor).
+          (antes disso não há como medir o motor). O alerta de silêncio avisa depois de{' '}
+          <strong>{duracaoDoPrazo(dados.prazo_alerta_segundos * 1000)}</strong> sem candle novo ou
+          sem avaliação no {dados.timeframe} (ajuste a folga em Configurações).
         </div>
         <div className="field" style={{ maxWidth: 180 }}>
           <label htmlFor={idTipo}>Tipo</label>
@@ -496,6 +501,17 @@ function BlocoSilencios({ dados }: { dados: Silencios }) {
           </select>
         </div>
       </div>
+      {dados.alerta_aberto && (
+        <div className="alert-banner" style={{ marginBottom: 10 }} role="alert">
+          <div>
+            <strong>
+              Silêncio em curso desde {dateTime(dados.alerta_aberto.criado_em)}:{' '}
+              {rotuloDoAlerta(dados.alerta_aberto.tipo)}.
+            </strong>{' '}
+            <span className="muted">{dados.alerta_aberto.detalhe}</span>
+          </div>
+        </div>
+      )}
       {lista.length === 0 ? (
         <Empty>
           <div className="empty-title">Nenhum silêncio no período</div>
@@ -538,17 +554,15 @@ function BlocoSilencios({ dados }: { dados: Silencios }) {
       </div>
       {dados.alertas.length === 0 ? (
         <div className="hint">
-          Nenhum alerta no período. O alerta de silêncio (CRYP-104) vai aparecer aqui quando
-          existir.
+          Nenhum alerta no período: nem silêncio do motor fora do prazo, nem circuit breaker.
         </div>
       ) : (
         <div className="feed">
           {dados.alertas.map((a) => (
-            <div key={`${a.tipo}-${a.criado_em}`} className="feed-item alert">
+            <div key={`${a.tipo}-${a.criado_em}`} className={classeDoAlerta(a.tipo)}>
               <span className="feed-time">{dateTime(a.criado_em)}</span>
               <span>
-                {a.tipo === 'circuit_breaker_tripped' ? 'Circuit breaker armado' : 'Circuit breaker rearmado'}
-                : {a.detalhe}
+                <strong>{rotuloDoAlerta(a.tipo)}</strong>: {a.detalhe}
               </span>
             </div>
           ))}

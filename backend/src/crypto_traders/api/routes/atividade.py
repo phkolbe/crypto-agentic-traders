@@ -27,6 +27,7 @@ from ...db.repositories import (
     SignalRepository,
 )
 from ...domain.enums import OrderStatus, RiskEventType
+from ...silencio import TITULO as TITULO_DO_SILENCIO
 from ..deps import db_session
 from ..schemas import AtividadeOut, OrderOut, RiskEventOut, SignalOut
 
@@ -53,6 +54,9 @@ ALERTAS_DO_AUDIT: dict[str, tuple[str, str]] = {
         "incomplete_approval_blocked",
         "Aprovacao sem stop ou alvo bloqueada",
     ),
+    # Alerta de silencio do motor (CRYP-104): o mesmo `type` e titulo que
+    # `silencio.VigiaDoSilencio` publica no barramento.
+    **{acao: (acao, titulo) for acao, titulo in TITULO_DO_SILENCIO.items()},
 }
 
 #: Marcos do sistema: subida, parada e pausas. Nao passam pelo barramento, entao

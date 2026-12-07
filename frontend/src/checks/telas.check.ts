@@ -76,17 +76,22 @@ import {
 import type { AuditEntry, Position } from '../api/types'
 import {
   celulaDefasada,
+  classeDoAlerta,
   duracao,
+  duracaoDoPrazo,
   faltaParaGatilho,
   fraseDoGrupo,
+  fraseDoPrazo,
   fraseDoSilencio,
   gradeDaMatriz,
   graficoDoPar,
   instanteDoCandle,
   msDoTimeframe,
+  prazoDoAlerta,
   proximidadeEmCandles,
   resultadoPct,
   rotuloDaSaida,
+  rotuloDoAlerta,
   type Avaliacao as AvaliacaoDaTela,
   type AvaliacoesPar,
   type Matriz,
@@ -2430,6 +2435,97 @@ verifica(
 verifica(
   'o Dashboard mostra o card',
   fonteSemComentarios('pages', 'Dashboard.tsx').includes('<PulsoDoMotor />'),
+)
+
+// ===========================================================================
+bloco('Alerta de silencio (CRYP-104): prazo na tela Configuracoes e alertas no Radar')
+// O prazo que a tela mostra tem de ser o que o backend aplica
+// (`silencio.prazo_do_alerta`, testado em test_silencio.py com os mesmos numeros).
+const HORA = 3_600_000
+const MIN = 60_000
+const prazosEsperados: [string, number][] = [
+  ['1d', 26 * HORA],
+  ['4h', 4 * HORA + 20 * MIN],
+  ['1h', HORA + 15 * MIN],
+  ['15m', 30 * MIN],
+  ['1m', 16 * MIN],
+]
+for (const [tf, esperado] of prazosEsperados) {
+  const prazo = prazoDoAlerta(tf, '8.34')
+  verifica(
+    `prazo do alerta no ${tf} = um candle + 1/12 (piso de 15 min)`,
+    prazo !== null && Math.abs(prazo - esperado) < 10_000,
+    String(prazo),
+  )
+}
+verifica(
+  'folga em texto com virgula vale; vazia, negativa ou acima de 100 nao',
+  prazoDoAlerta('1d', '8,34') === prazoDoAlerta('1d', '8.34') &&
+    prazoDoAlerta('1d', '') === null &&
+    prazoDoAlerta('1d', '-1') === null &&
+    prazoDoAlerta('1d', '101') === null &&
+    prazoDoAlerta('7x', '8.34') === null,
+)
+verifica(
+  'folga zero cai no piso de 15 min',
+  prazoDoAlerta('1d', '0') === 24 * HORA + 15 * MIN,
+)
+verifica(
+  'prazo em horas ate 48 h, em dias depois (igual ao backend)',
+  duracaoDoPrazo(26 * HORA) === '26 h' &&
+    duracaoDoPrazo(36 * HORA) === '36 h' &&
+    duracaoDoPrazo(4 * HORA + 20 * MIN) === '4 h 20 min' &&
+    duracaoDoPrazo(51 * HORA) === '2 d 3 h' &&
+    duracaoDoPrazo(16 * MIN) === '16 min',
+)
+verifica(
+  'a frase sob o campo diz o prazo e a folga no timeframe digitado',
+  fraseDoPrazo('1d', '8.34') ===
+    'No 1d: alerta depois de 26 h sem candle novo ou sem avaliação (um candle + folga de 2 h).',
+  fraseDoPrazo('1d', '8.34'),
+)
+verifica(
+  'folga invalida e timeframe desconhecido tem frase propria',
+  /Folga inválida/.test(fraseDoPrazo('1d', 'abc')) && /desconhecido/.test(fraseDoPrazo('7x', '8')),
+)
+verifica(
+  'alertas do Radar com nome: silencio e circuit breaker',
+  rotuloDoAlerta('silence_no_candles') === 'Motor sem candle novo' &&
+    rotuloDoAlerta('silence_no_evaluations') === 'Candles chegando, motor sem avaliar' &&
+    rotuloDoAlerta('silence_resolved') === 'Fluxo do motor voltou' &&
+    rotuloDoAlerta('circuit_breaker_tripped') === 'Circuit breaker armado' &&
+    rotuloDoAlerta('circuit_breaker_reset') === 'Circuit breaker rearmado' &&
+    rotuloDoAlerta('tipo_novo') === 'tipo_novo',
+)
+verifica(
+  'a volta do fluxo e o rearme nao pintam de alarme',
+  classeDoAlerta('silence_resolved') === 'feed-item alert-ok' &&
+    classeDoAlerta('circuit_breaker_reset') === 'feed-item alert-ok' &&
+    classeDoAlerta('silence_no_candles') === 'feed-item alert',
+)
+// [VERIFICACAO DE FONTE] O campo esta na tela, vai como texto (Decimal, sem
+// float) e a frase do prazo usa o que esta digitado, nao o salvo.
+const fonteConfigSilencio = fonteSemComentarios('pages', 'Configuration.tsx')
+verifica(
+  'Configuracoes tem o campo da folga do alerta, em % do candle',
+  /key: 'radar_silence_slack_pct'/.test(fonteConfigSilencio) &&
+    /kind: 'decimal',\s*sufixo: '% do candle'/.test(fonteConfigSilencio),
+)
+verifica(
+  'a folga vai como texto: so `int` vira numero no pedido',
+  /else if \(campo\.kind === 'int'\) payload\[campo\.key\] = Number\(valor\)/.test(fonteConfigSilencio),
+)
+verifica(
+  'a frase do prazo usa o timeframe e a folga digitados',
+  fonteConfigSilencio.includes("fraseDoPrazo(draft.timeframe ?? atual.timeframe, draft[campo.key] ?? '')"),
+)
+const fonteRadarSilencio = fonteSemComentarios('pages', 'Radar.tsx')
+verifica(
+  'o Radar nomeia os alertas pela funcao verificada e mostra o prazo e o episodio aberto',
+  fonteRadarSilencio.includes('rotuloDoAlerta(a.tipo)') &&
+    fonteRadarSilencio.includes('dados.prazo_alerta_segundos') &&
+    fonteRadarSilencio.includes('dados.alerta_aberto') &&
+    !fonteRadarSilencio.includes("'Circuit breaker armado'"),
 )
 
 // ===========================================================================

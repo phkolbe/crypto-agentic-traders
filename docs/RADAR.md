@@ -2,7 +2,7 @@
 
 > CRYP-101 (06/12/2026). Base do card "pulso do motor" no Dashboard (CRYP-102), da tela
 > Radar (CRYP-103) e do alerta de silêncio (CRYP-104). CRYP-103 acrescentou `/radar/e-se`,
-> `/radar/silencios` e a tela.
+> `/radar/silencios` e a tela; CRYP-104, o alerta (seção no fim).
 
 ## Por quê
 
@@ -215,7 +215,7 @@ rejeitado, pelo instante do sinal). Simula até as 5000 mais novas de cada fonte
 ### `GET /api/radar/silencios` — histórico de silêncios e alertas (CRYP-103)
 
 **Decisão do Paulo (06/12/2026):** derivado do próprio registro agora; o alerta de
-silêncio (CRYP-104) reaproveita a regra e acrescenta os alertas que mandar.
+silêncio (CRYP-104) acrescenta os alertas que mandou, o prazo dele e o episódio em curso.
 
 - `dado`: candles que deviam ter fechado e **nenhum par** gravou (`open_time` faltando
   entre dois gravados, ou depois do último): o coletor parou ou o sistema estava
@@ -225,7 +225,9 @@ silêncio (CRYP-104) reaproveita a regra e acrescenta os alertas que mandar.
   buraco de dado separa trechos.
 - Folga de chegada: o candle tem até `min(timeframe, 15 min)` depois de fechar para chegar e
   ser avaliado antes de virar silêncio.
-- Alertas: `risk_events` de circuit breaker armado e rearmado no período.
+- Alertas: `risk_events` de circuit breaker armado e rearmado no período, e os
+  registros `silence_*` do alerta de silêncio (CRYP-104) no `audit_log`, pelo instante do
+  aviso.
 
 Parâmetros: `days` (padrão 30), `start`, `end`, `timeframe` (padrão: o configurado).
 
@@ -235,7 +237,9 @@ Parâmetros: `days` (padrão 30), `start`, `end`, `timeframe` (padrão: o config
 | `registro_desde` | o candle avaliado mais velho no timeframe, ou `null` |
 | `ultimo_candle` | o `open_time` mais novo gravado (qualquer par), ou `null` |
 | `silencios` | `[{tipo, inicio, fim, candles, em_curso}]`, do mais novo ao mais velho; `inicio` = `open_time` do primeiro candle do trecho, `fim` = fechamento do último (no `dado` em curso, o fim do período) |
-| `alertas` | `[{criado_em, tipo, detalhe}]`, do mais novo ao mais velho |
+| `alertas` | `[{criado_em, tipo, detalhe}]`, do mais novo ao mais velho; `tipo` = `circuit_breaker_tripped`, `circuit_breaker_reset`, `silence_no_candles`, `silence_no_evaluations` ou `silence_resolved` |
+| `prazo_alerta_segundos` | o prazo do alerta de silêncio no timeframe (um candle + a folga) |
+| `alerta_aberto` | o último alerta de silêncio, se o episódio está em curso (não foi o da volta), ou `null` |
 
 Custo: lê os `open_time` distintos do timeframe no período (um por instante, não por par:
 366 linhas por ano em 1d, ~35 mil em 15m).
@@ -253,4 +257,57 @@ Custo: lê os `open_time` distintos do timeframe no período (um por instante, n
    `detail` (o porquê) no tooltip.
 4. **E se tivesse comprado?** (`/radar/e-se`): os três grupos com as premissas à vista, e as
    entradas.
-5. **Silêncios e alertas** (`/radar/silencios`).
+5. **Silêncios e alertas** (`/radar/silencios`), com o prazo do alerta de silêncio, o
+   episódio em curso em destaque e os alertas nomeados.
+
+## O alerta de silêncio (CRYP-104)
+
+Aviso **só quando o silêncio é defeito**: nenhum candle novo no timeframe (qualquer par),
+ou candles chegando e nenhuma avaliação, dentro do prazo. Avaliar e não ver gatilho não é
+alerta. Código em `backend/src/crypto_traders/silencio.py`; roda no ciclo do watchdog do
+orquestrador (`Orchestrator._conferir_silencio`, a cada 60 s, com teto de 15 s).
+
+**Prazo (decisão do Paulo, 07/12/2026):** um candle inteiro mais uma folga, contados do
+fechamento do último candle gravado (ou do último avaliado). A folga é
+`TradingSettings.radar_silence_slack_pct` do candle, padrão **8,34%** (2 h no 1d), com
+**piso de 15 min**; negócio, no banco, editada na tela Configurações (Cadência → "Folga do
+alerta de silêncio", que mostra o prazo resultante antes de aplicar), com rastro no
+`audit_log`.
+
+| Timeframe | Prazo com a folga padrão |
+|---|---|
+| 1d | 26 h |
+| 4h | 4 h 20 min |
+| 1h | 1 h 15 min |
+| 15m | 30 min |
+| 1m | 16 min |
+
+**Um aviso por episódio.** O alerta é transição de estado (`ok`, `sem_candle`,
+`sem_avaliacao`), não condição: avisa quando o silêncio começa ou muda de tipo, e quando o
+fluxo volta. Cada transição grava no `audit_log` (`silence_no_candles`,
+`silence_no_evaluations`, `silence_resolved`; ator `radar`, alvo o timeframe; `after` com
+estado, prazo, último candle e último avaliado; `detail` com a mensagem) e publica em
+`Topics.ALERTS` (e-mail e WhatsApp quando ligados, e o WebSocket), com o mesmo `type` e
+título que o feed de atividade lê do `audit_log` (`ALERTAS_DO_AUDIT`). O último registro é
+o estado: um reinício no meio do episódio não repete o aviso e ainda avisa a volta.
+
+**Quando não julga (decisões do Paulo, 07/12/2026):**
+- **carência de 10 min** depois de o sistema subir, de a máquina voltar da suspensão (o
+  watchdog avisa a suspensão), de o timeframe mudar e de um agente ser retomado: o
+  coletor busca o atrasado no primeiro ciclo;
+- **agente pausado**: com o `market_data` pausado o candle não é julgado; com o `strategy`
+  pausado (o circuit breaker o pausa), a avaliação não é julgada. Pausa é escolha;
+- **agente desistido pelo watchdog**: o watchdog já avisou a desistência.
+
+**A fronteira com os outros vigias.** O watchdog cuida da vida dos agentes (batida em 10
+min, tarefa morta, surdez, reinício, desistência) e da suspensão da máquina; o
+`crypto-vigia`, do contêiner `unhealthy` e do processo inteiro fora do ar, de fora. O
+alerta de silêncio cuida do resultado no banco: agente vivo que não grava candle ou não
+avalia. Por rodar dentro do processo, não cobre processo parado nem notebook dormindo.
+
+**Para provocar** (em `dry_run`): no 1d o prazo é de 26 h, longo demais para um teste. O
+caminho rápido é trocar, na tela Configurações, o timeframe para `1m` (prazo de 16 min com
+a folga padrão; em `dry_run` só muda o papel), esperar a carência de 10 min e cortar a
+internet do notebook por uns 20 min: sai "Motor sem candle novo" no feed e no Radar, e ao
+voltar a rede, "Fluxo do motor voltou". Pausar o coletor não serve (pausa não alerta).
+Depois, volte o timeframe para `1d`.

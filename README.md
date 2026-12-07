@@ -224,6 +224,13 @@ Manager, registrada no `audit_log` a cada mudança.
 E-mail (SMTP) e WhatsApp (Meta Cloud API), cada um com liga/desliga na tela
 **Notificações**. Segredos ficam no `.env`; destinatários e toggles no banco.
 
+**Alerta de silêncio do motor** (CRYP-104): quando nenhum candle novo, ou nenhuma
+avaliação das estratégias, chega em um candle inteiro mais uma folga (26 h no 1d), o
+sistema avisa uma vez, e outra quando o fluxo volta. Sai pelos canais acima e fica no
+feed de atividade do Dashboard e em "Silêncios e alertas" da tela Radar. A folga é
+negócio: tela **Configurações**, Cadência → "Folga do alerta de silêncio". Avaliar e
+não ver entrada não é silêncio. Detalhes em [`docs/RADAR.md`](docs/RADAR.md).
+
 ## Modos de operação
 
 | `TRADING_MODE` | Ordens saem da máquina? | Dinheiro | Quando usar |

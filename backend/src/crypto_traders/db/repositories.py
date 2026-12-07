@@ -575,6 +575,47 @@ class RadarRepository:
         )
         return (await self._session.execute(stmt)).scalar_one_or_none()
 
+    async def ultimo_candle_time(self, timeframe: str) -> datetime | None:
+        """O `open_time` mais novo gravado no timeframe (qualquer par)."""
+        stmt = select(func.max(orm.Candle.open_time)).where(orm.Candle.timeframe == timeframe)
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+
+    async def ultimo_candle_avaliado(self, timeframe: str) -> datetime | None:
+        """O `candle_time` mais novo que alguma estrategia avaliou no timeframe."""
+        stmt = select(func.max(orm.StrategyEvaluation.candle_time)).where(
+            orm.StrategyEvaluation.timeframe == timeframe
+        )
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+
+    async def ultimo_alerta_de_silencio(self, acoes: Sequence[str]) -> orm.AuditLog | None:
+        """O registro mais novo do alerta de silencio (CRYP-104): o estado do episodio.
+
+        Le o `audit_log` sem tocar no contrato append-only de
+        `AuditLogRepository` (que expoe so `append` e `list`): aqui e leitura.
+        """
+        stmt = (
+            select(orm.AuditLog)
+            .where(orm.AuditLog.action.in_(tuple(acoes)))
+            .order_by(orm.AuditLog.timestamp.desc(), orm.AuditLog.id.desc())
+            .limit(1)
+        )
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+
+    async def alertas_de_silencio(
+        self, acoes: Sequence[str], inicio: datetime, fim: datetime
+    ) -> list[orm.AuditLog]:
+        """Os registros do alerta de silencio no periodo, do mais novo ao mais velho."""
+        stmt = (
+            select(orm.AuditLog)
+            .where(
+                orm.AuditLog.action.in_(tuple(acoes)),
+                orm.AuditLog.timestamp >= inicio,
+                orm.AuditLog.timestamp <= fim,
+            )
+            .order_by(orm.AuditLog.timestamp.desc(), orm.AuditLog.id.desc())
+        )
+        return list((await self._session.execute(stmt)).scalars().all())
+
     async def circuit_breaker_events(self, inicio: datetime, fim: datetime) -> list[orm.RiskEvent]:
         """Circuit breaker armado e rearmado no periodo, do mais novo ao mais velho."""
         stmt = (

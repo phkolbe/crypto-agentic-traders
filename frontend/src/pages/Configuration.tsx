@@ -3,6 +3,7 @@ import { useEffect, useId, useState } from 'react'
 
 import { ApiError, api } from '../api/client'
 import { type Alteracao, alteracoesDeNegocio, MODE_LABEL, rotuloDeCampo } from '../api/format'
+import { fraseDoPrazo } from '../api/radarTela'
 import type { TradingConfig } from '../api/types'
 import {
   AgentsOffline,
@@ -26,7 +27,8 @@ type Campo = {
   key: keyof TradingConfig
   label: string
   help: string
-  kind: 'text' | 'int' | 'money' | 'percent' | 'list'
+  /** `decimal`: numero com casas, enviado como texto (Decimal no backend, sem float). */
+  kind: 'text' | 'int' | 'money' | 'percent' | 'decimal' | 'list'
   sufixo?: string
   upper?: boolean
   /** Codigos de ativo sao maiusculos; `timeframe` ("15m") nao e. */
@@ -102,6 +104,16 @@ const CADENCIA: Campo[] = [
       '(15m: ~2 milhões de linhas por ano).',
     kind: 'int',
     sufixo: 'dias',
+  },
+  {
+    key: 'radar_silence_slack_pct',
+    label: 'Folga do alerta de silêncio',
+    help:
+      'O alerta sai quando nenhum candle novo, ou nenhuma avaliação, chega em um candle ' +
+      'inteiro mais esta folga (piso de 15 min). 8,34 = 2 h no 1d, prazo de 26 h. Avaliar e ' +
+      'não ver entrada não é silêncio: isso o Radar mostra.',
+    kind: 'decimal',
+    sufixo: '% do candle',
   },
 ]
 
@@ -404,9 +416,17 @@ export default function Configuration() {
                 <label htmlFor={`${idBase}-${campo.key}`}>{rotuloDeCampo(campo, unidadeSalva)}</label>
                 <input
                   id={`${idBase}-${campo.key}`}
-                  type={campo.kind === 'int' || campo.kind === 'percent' ? 'number' : 'text'}
+                  type={
+                    campo.kind === 'int' || campo.kind === 'percent' || campo.kind === 'decimal'
+                      ? 'number'
+                      : 'text'
+                  }
                   step={campo.kind === 'int' ? '1' : 'any'}
-                  min={campo.kind === 'int' || campo.kind === 'percent' ? '0' : undefined}
+                  min={
+                    campo.kind === 'int' || campo.kind === 'percent' || campo.kind === 'decimal'
+                      ? '0'
+                      : undefined
+                  }
                   value={draft[campo.key] ?? ''}
                   onChange={(e) =>
                     editar({
@@ -416,6 +436,15 @@ export default function Configuration() {
                   }
                 />
                 <span className="hint">{campo.help}</span>
+                {campo.key === 'radar_silence_slack_pct' && (
+                  // O prazo com o que esta DIGITADO (timeframe e folga), antes
+                  // de aplicar: a folga em % so se confere vendo as horas.
+                  <span className="hint" role="status">
+                    <strong>
+                      {fraseDoPrazo(draft.timeframe ?? atual.timeframe, draft[campo.key] ?? '')}
+                    </strong>
+                  </span>
+                )}
               </div>
             ))}
           </div>

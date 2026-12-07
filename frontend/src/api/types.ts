@@ -199,6 +199,8 @@ export interface TradingConfig {
   portfolio_interval_seconds: number
   signal_batch_window_seconds: number
   radar_retention_days: number
+  /** Folga do alerta de silencio, em % do candle (CRYP-104); Decimal como texto. */
+  radar_silence_slack_pct: Money
   discovery_min_quote_volume_24h: Money
   discovery_max_symbols: number
   discovery_exclude_assets: string[]
