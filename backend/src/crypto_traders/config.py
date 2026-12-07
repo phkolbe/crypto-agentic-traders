@@ -337,6 +337,17 @@ class TradingSettings(BaseModel):
             "em 15m, ~34 milhoes em 1m."
         ),
     )
+    radar_silence_slack_pct: Decimal = Field(
+        default=Decimal("8.34"),
+        ge=0,
+        le=100,
+        description=(
+            "Folga do alerta de silencio (CRYP-104), em % do candle: o alerta sai quando "
+            "nenhum candle novo, ou nenhuma avaliacao, chega em um candle inteiro mais esta "
+            "folga, com piso de 15 min. 8,34% = 2 h no 1d (prazo de 26 h); 4h: 4h20; "
+            "1h: 1h15; 15m: 30 min. Ver `silencio.prazo_do_alerta`."
+        ),
+    )
 
     # --- Descoberta automatica de pares ("mar aberto") --------------------
     # Vale apenas quando `symbols` esta vazio. Ver `discovery.py` para o que isso

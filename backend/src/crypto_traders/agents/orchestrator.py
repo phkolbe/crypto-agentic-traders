@@ -31,6 +31,7 @@ from ..logging_setup import get_logger
 from ..notifications import Notifier, build_notifier
 from ..onchain import IDADE_MAXIMA_MVRV, OnChainProvider
 from ..risk.rules import SizingFeasibility, assess_sizing_feasibility
+from ..silencio import VigiaDoSilencio
 from ..strategies import build_strategies
 from .base import BaseAgent
 from .execution import ExecutionAgent
@@ -122,6 +123,10 @@ CHAVE_INSTANCIA_UNICA = 0x63727970746F
 #: Teto para a conferencia da trava no `pg_locks`. Conexao pendurada (TCP aberto
 #: sem resposta) nao pode pendurar o watchdog, que e quem confere.
 PRAZO_CONFERENCIA_DA_TRAVA_SEGUNDOS = 10.0
+
+#: Teto para a conferencia do alerta de silencio (CRYP-104): duas leituras e,
+#: na transicao, uma gravacao. Banco pendurado nao pendura o watchdog.
+PRAZO_CONFERENCIA_DO_SILENCIO_SEGUNDOS = 15.0
 
 
 class InstanciaDuplicada(RuntimeError):
@@ -267,6 +272,12 @@ class Orchestrator:
         E a prova de que o laco do orquestrador anda, para a sonda de saude do
         conteiner (`vitalidade`): tarefa viva nao basta, um watchdog pendurado
         num `_audit` sem resposta do banco continua "vivo"."""
+
+        self._vigia_silencio: VigiaDoSilencio | None = None
+        """Alerta de silencio do motor (CRYP-104), conferido no ciclo do watchdog.
+
+        Criado na primeira conferencia, com o bus da hora: a carencia de 10 min
+        conta dali, que e logo depois da subida."""
 
         self.market_data: MarketDataAgent
         self.strategy: StrategyAgent
@@ -1782,9 +1793,13 @@ class Orchestrator:
             antes = datetime.now(UTC)
             await asyncio.sleep(WATCHDOG_INTERVAL_SECONDS)
             try:
-                await self._observar_relogio(
+                suspensa = await self._observar_relogio(
                     antes, datetime.now(UTC), timedelta(seconds=WATCHDOG_INTERVAL_SECONDS)
                 )
+                if suspensa and self._vigia_silencio is not None:
+                    # A suspensao o watchdog avisa; o silencio so e julgado
+                    # depois que o coletor teve tempo de buscar o atrasado.
+                    self._vigia_silencio.conceder_carencia()
                 await self._check_health_once()
             except Exception as exc:
                 # A vigilancia nunca pode morrer por um erro dela mesma: sem
@@ -1794,9 +1809,34 @@ class Orchestrator:
                 await self._conferir_instancia_unica()
             except Exception as exc:
                 log.error("orchestrator.trava_conferencia_falhou", error=str(exc))
+            try:
+                await asyncio.wait_for(
+                    self._conferir_silencio(), timeout=PRAZO_CONFERENCIA_DO_SILENCIO_SEGUNDOS
+                )
+            except Exception as exc:
+                log.error("orchestrator.silencio_conferencia_falhou", error=str(exc))
             # Ciclo que terminou, com ou sem erro: o laco anda. Pendurado no
             # meio do ciclo, nao chega aqui e a sonda de saude ve o atraso.
             self._watchdog_ultimo_ciclo = time.monotonic()
+
+    async def _conferir_silencio(self) -> None:
+        """O alerta de silencio do motor (CRYP-104): candle ou avaliacao fora do prazo.
+
+        A fronteira com este watchdog esta em `silencio.py`: aqui se cuida da
+        vida dos agentes; la, do resultado deles no banco. Agente pausado (pausa
+        e escolha) ou desistido (o watchdog ja avisou) nao e julgado la.
+        """
+        if self._vigia_silencio is None:
+            self._vigia_silencio = VigiaDoSilencio(self.settings, self.bus)
+        agentes = self.agents
+
+        def julga(nome: str) -> bool:
+            agente = agentes.get(nome)
+            return agente is not None and not agente.is_paused and nome not in self._given_up
+
+        await self._vigia_silencio.conferir(
+            julga_candle=julga("market_data"), julga_avaliacao=julga("strategy")
+        )
 
     async def _observar_relogio(
         self, antes: datetime, depois: datetime, esperado: timedelta

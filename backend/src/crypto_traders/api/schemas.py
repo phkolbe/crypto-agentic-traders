@@ -430,6 +430,7 @@ class TradingConfigOut(MoneyModel):
     portfolio_interval_seconds: int
     signal_batch_window_seconds: float
     radar_retention_days: int
+    radar_silence_slack_pct: Decimal
     discovery_min_quote_volume_24h: Decimal
     discovery_max_symbols: int
     discovery_exclude_assets: list[str]
@@ -463,6 +464,7 @@ class TradingConfigIn(BaseModel):
     portfolio_interval_seconds: int | None = Field(default=None, ge=5)
     signal_batch_window_seconds: float | None = Field(default=None, ge=0)
     radar_retention_days: int | None = Field(default=None, ge=1, le=3660)
+    radar_silence_slack_pct: Decimal | None = Field(default=None, ge=0, le=100)
     discovery_min_quote_volume_24h: Decimal | None = Field(default=None, gt=0)
     discovery_max_symbols: int | None = Field(default=None, ge=1, le=50)
     discovery_exclude_assets: list[str] | None = None
@@ -877,7 +879,8 @@ class SilencioOut(BaseModel):
 class AlertaRadarOut(BaseModel):
     criado_em: AwareDatetime
     tipo: str
-    """circuit_breaker_tripped | circuit_breaker_reset"""
+    """circuit_breaker_tripped | circuit_breaker_reset | silence_no_candles |
+    silence_no_evaluations | silence_resolved (os tres ultimos: CRYP-104)"""
     detalhe: str
 
 
@@ -893,3 +896,8 @@ class SilenciosOut(BaseModel):
     silencios: list[SilencioOut]
     """Do mais novo ao mais velho."""
     alertas: list[AlertaRadarOut]
+    """Do mais novo ao mais velho."""
+    prazo_alerta_segundos: int
+    """Prazo do alerta de silencio no timeframe (CRYP-104): um candle mais a folga."""
+    alerta_aberto: AlertaRadarOut | None = None
+    """O episodio de silencio em curso (o ultimo alerta, se nao foi o da volta), ou `null`."""
