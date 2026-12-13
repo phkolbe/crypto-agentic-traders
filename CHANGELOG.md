@@ -7,7 +7,7 @@ Formato: uma seção `## [X.Y.Z] — AAAA-MM-DD` por tag e, no topo, `## [Não p
 e ainda não virou tag. Ao publicar, a seção `Não publicado` ganha o número e a data da tag; o teste
 `test_o_changelog_tem_a_versao_do_codigo` reprova uma versão do `pyproject.toml` sem seção aqui.
 
-## [Não publicado]
+## [0.6.1] — 2026-12-13
 
 - O MVRV volta a ficar em dia: a série vem da Coin Metrics, com o ponto de ontem. O bitcoin-data.com entregava o
   de 7 dias atrás desde setembro, e o filtro MVRV não agiria nem ligado (CRYP-120).
