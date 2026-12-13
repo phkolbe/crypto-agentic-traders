@@ -201,7 +201,7 @@ o dashboard congela justamente quando há atividade.
 | `portfolio_snapshots` | Série temporal do patrimônio (gráfico do dashboard) |
 | `agent_runs` | Heartbeats |
 | `audit_log` | Append-only: mudanças de config e ações administrativas |
-| `onchain_metrics` | Série diária do MVRV Z-Score, cacheada (provedor externo) |
+| `onchain_metrics` | Série diária do MVRV Z-Score, calculada da Coin Metrics e cacheada (provedor externo) |
 | `trading_config` | O que negociar e com que cadência (negócio, nunca do `.env`) |
 | `risk_config` | Limites vigentes + estado do circuit breaker |
 | `notification_config` | Canais de alerta: liga/desliga e destinatários (nunca segredos) |

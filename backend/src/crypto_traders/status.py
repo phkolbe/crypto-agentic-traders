@@ -9,9 +9,9 @@ Decisoes do Paulo (13/12/2026) que moldam este modulo:
 - **Dependencias sem efeito colateral nem cota.** Binance: o relogio publico
   (`fetch_time`, peso 1), da mesma rede do modo (testnet ou a real). SMTP: so a
   saudacao `220`, sem login e sem mensagem. WhatsApp: le o proprio numero na
-  Graph API, sem enviar nada. bitcoin-data.com: so a conexao TLS -- a API
-  gratuita tem cota baixa por hora e o endpoint devolve a serie inteira --, mais
-  o resultado da ultima busca que o sistema ja faz e a idade da serie no banco.
+  Graph API, sem enviar nada. Coin Metrics (fonte do MVRV desde o CRYP-120): so
+  a conexao TLS -- o endpoint devolve a serie inteira desde 2010 --, mais o
+  resultado da ultima busca que o sistema ja faz e a idade da serie no banco.
   Timeout curto (`TIMEOUT_S`) e resultado guardado por `VALIDADE_S`: a tela
   atualiza sozinha e varias abas abertas nao viram rajada.
 - **Disponibilidade de 90 dias so com Prometheus** (`PROMETHEUS_URL`); sem ele a
@@ -182,6 +182,10 @@ class Checagem:
     latencia_ms: float | None = None
     conta_no_geral: bool = True
     """Se a falha desta dependencia degrada o estado geral (canal nao configurado nao)."""
+    serie_velha: bool = False
+    """So o MVRV: o ultimo ponto passou de `IDADE_MAXIMA_MVRV` (ou nao ha serie)."""
+    ultimo_ponto: date | None = None
+    """So o MVRV: o dia do ponto mais novo em cache."""
 
 
 async def _medir(
@@ -238,9 +242,9 @@ def _rotulo_banco(settings: Settings) -> str:
 
 
 async def checar_mvrv(provedor: OnChainProvider, filtro_ligado: bool, agora: datetime) -> Checagem:
-    """bitcoin-data.com sem gastar cota: TLS, ultima busca do sistema e idade da serie."""
+    """Fonte do MVRV sem baixar a serie: TLS, ultima busca do sistema e idade da serie."""
     host = httpx.URL(MVRV_URL).host
-    conexao = await _medir("mvrv", "bitcoin-data.com (MVRV)", lambda: sondar_tls(host))
+    conexao = await _medir("mvrv", "Coin Metrics (MVRV)", lambda: sondar_tls(host))
     partes: list[str] = []
     estado = conexao.estado
     if estado == FORA:
@@ -251,14 +255,14 @@ async def checar_mvrv(provedor: OnChainProvider, filtro_ligado: bool, agora: dat
         ultimo = None
         partes.append(f"série ilegível no banco ({exc})")
     hoje = agora.astimezone(UTC).date()
+    velha = ultimo is None or hoje - ultimo > IDADE_MAXIMA_MVRV
     if ultimo is None:
         partes.append("sem série no banco")
-        estado = estado if estado == FORA else DEGRADADO
     else:
         idade = (hoje - ultimo).days
         partes.append(f"último ponto {ultimo.isoformat()} ({idade} d)")
-        if hoje - ultimo > IDADE_MAXIMA_MVRV and estado != FORA:
-            estado = DEGRADADO
+    if velha and estado != FORA:
+        estado = DEGRADADO
     busca = provedor.ultima_busca
     if busca is not None:
         quando = busca["em"]
@@ -281,6 +285,8 @@ async def checar_mvrv(provedor: OnChainProvider, filtro_ligado: bool, agora: dat
         verificado_em=conexao.verificado_em,
         latencia_ms=conexao.latencia_ms,
         conta_no_geral=filtro_ligado,
+        serie_velha=velha,
+        ultimo_ponto=ultimo,
     )
 
 
@@ -563,6 +569,26 @@ def incidentes_abertos(
                 )
             )
     live = saude is not None and saude.get("mode") == str(TradingMode.LIVE)
+    checagens = list(checagens)
+    for checagem in checagens:
+        if checagem.nome == "mvrv" and checagem.serie_velha and not checagem.conta_no_geral:
+            # Filtro desligado: nada deixou de agir, entao nao notifica (o alerta
+            # `mvrv_stale` so sai com o filtro ligado), mas a serie parada aparece
+            # aqui com a data do ultimo ponto (decisao do Paulo, CRYP-120). Com o
+            # filtro ligado, o incidente da dependencia abaixo ja cobre.
+            quando = (
+                checagem.ultimo_ponto.strftime("%d/%m/%Y")
+                if checagem.ultimo_ponto is not None
+                else "nenhum"
+            )
+            abertos.append(
+                Incidente(
+                    "serie_mvrv_velha",
+                    f"Série MVRV parada: último ponto {quando}",
+                    AVISO,
+                    f"{checagem.detalhe}. Com o filtro desligado, nada deixou de agir.",
+                )
+            )
     for checagem in checagens:
         if not checagem.conta_no_geral or checagem.estado in (OPERACIONAL, NAO_CONFIGURADO):
             continue

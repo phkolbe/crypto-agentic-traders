@@ -1,4 +1,4 @@
-"""Fonte de dados on-chain (MVRV Z-Score), com cache no banco.
+"""Fonte de dados on-chain (MVRV Z-Score, calculado da Coin Metrics), com cache no banco.
 
 Diferente do OHLCV, este dado **nao vem da exchange**: depende de um provedor
 externo que pode sair do ar, mudar formato ou limitar acesso. Duas consequencias
@@ -17,20 +17,51 @@ que moldaram o desenho:
 
 from __future__ import annotations
 
+import math
 from datetime import UTC, date, datetime, timedelta
 
 import httpx
+import pandas as pd
 
 from .config import Settings
 from .db.repositories import OnChainMetricRepository
 from .db.session import session_scope
-from .indicators.onchain import MvrvReading, zone_by_percentile
+from .indicators.onchain import MvrvReading, mvrv_zscore, zone_by_percentile
 from .logging_setup import get_logger
 
 log = get_logger(__name__)
 
-#: Fonte publica da serie diaria de MVRV Z-Score.
-MVRV_URL = "https://bitcoin-data.com/v1/mvrv-zscore"
+#: Fonte publica das capitalizacoes do Bitcoin: Coin Metrics Community API, sem
+#: chave (licenca de uso nao comercial, com atribuicao). O Z-Score nao vem pronto:
+#: e calculado aqui (`zscore_da_coinmetrics`) com a capitalizacao de mercado e o
+#: MVRV, de onde sai a capitalizacao realizada (`mercado / MVRV`).
+#:
+#: Ate 13/12/2026 a fonte era o bitcoin-data.com, que desde 11/09/2026 entrega a
+#: serie com 7 dias de atraso no plano gratuito (`X-Data-Restricted`,
+#: `X-Data-Available-Until`): com `IDADE_MAXIMA_MVRV` de 3 dias, a serie estava
+#: sempre "velha" e o filtro nunca agiria. A Coin Metrics publica o dia D em D+1,
+#: e o Z-Score calculado dela bate com o do bitcoin-data.com (correlacao 1,0 em
+#: 1455 dias, diferenca media 0,002). CRYP-120.
+MVRV_URL = "https://community-api.coinmetrics.io/v4/timeseries/asset-metrics"
+MVRV_PARAMS = {
+    "assets": "btc",
+    "metrics": "CapMrktCurUSD,CapMVRVCur",
+    "frequency": "1d",
+    # O desvio do Z-Score e expansivo (toda a historia ate cada ponto): baixar
+    # menos que a serie inteira mudaria todos os valores.
+    "start_time": "2010-01-01",
+    "page_size": "10000",
+}
+
+#: Paginas no maximo por busca. A serie diaria desde 2010 cabe numa so; o limite
+#: existe para um `next_page_url` em laco nao prender a busca.
+MAX_PAGINAS_MVRV = 5
+
+#: Primeiro dia guardado. O percentil do filtro compara com TODOS os pontos em
+#: cache, e o 0,40 da D14 foi calibrado na janela que o bitcoin-data.com dava
+#: (desde 08/09/2022). Inicio fixo, igual em dev e producao, mantem o percentil
+#: com o mesmo sentido; a janela cresce dia a dia (decisao do Paulo, 13/12/2026).
+INICIO_DA_SERIE_MVRV = date(2022, 9, 8)
 
 METRIC_MVRV = "mvrv_zscore"
 
@@ -68,26 +99,13 @@ class OnChainProvider:
 
         try:
             async with httpx.AsyncClient(timeout=30) as http:
-                response = await http.get(MVRV_URL)
-                response.raise_for_status()
-                payload = response.json()
+                linhas = await _baixar_coinmetrics(http)
         except Exception as exc:
             log.error("onchain.mvrv_fetch_failed", error=str(exc), url=MVRV_URL)
             self.ultima_busca = {"em": now, "ok": False, "erro": str(exc) or type(exc).__name__}
             return 0
 
-        pontos: list[tuple[date, float]] = []
-        for row in payload if isinstance(payload, list) else []:
-            try:
-                pontos.append(
-                    (
-                        datetime.strptime(row["d"], "%Y-%m-%d").date(),
-                        float(row["mvrvZscore"]),
-                    )
-                )
-            except (KeyError, TypeError, ValueError):
-                # Um ponto malformado nao invalida a serie inteira.
-                continue
+        pontos = [(d, v) for d, v in zscore_da_coinmetrics(linhas) if d >= INICIO_DA_SERIE_MVRV]
 
         if not pontos:
             log.error("onchain.mvrv_empty_payload", url=MVRV_URL)
@@ -95,7 +113,9 @@ class OnChainProvider:
             return 0
 
         async with session_scope(self._settings) as session:
-            novos = await OnChainMetricRepository(session).upsert_many(METRIC_MVRV, pontos)
+            # Substitui o que ja existe: a serie antiga veio do bitcoin-data.com, e
+            # uma serie com duas fontes misturadas daria percentis de nenhuma das duas.
+            novos = await OnChainMetricRepository(session).replace_many(METRIC_MVRV, pontos)
 
         self._last_fetch = now
         self.ultima_busca = {"em": now, "ok": True, "erro": None}
@@ -156,6 +176,56 @@ class OnChainProvider:
         """Data do ponto mais novo em cache, para o aviso de serie envelhecida."""
         serie = await self.mvrv_series()
         return serie[-1][0] if serie else None
+
+
+async def _baixar_coinmetrics(http: httpx.AsyncClient) -> list[dict]:
+    """Todas as linhas diarias da Coin Metrics, seguindo a paginacao."""
+    linhas: list[dict] = []
+    url: str | None = MVRV_URL
+    params: dict[str, str] | None = MVRV_PARAMS
+    for _ in range(MAX_PAGINAS_MVRV):
+        response = await http.get(url, params=params)
+        response.raise_for_status()
+        corpo = response.json()
+        linhas.extend(corpo.get("data") or [])
+        url = corpo.get("next_page_url")
+        params = None  # a proxima pagina ja traz os parametros na URL
+        if not url:
+            return linhas
+    # Historia cortada daria outro desvio e, portanto, outro Z-Score em todo dia.
+    raise RuntimeError(f"serie da Coin Metrics passou de {MAX_PAGINAS_MVRV} paginas")
+
+
+def zscore_da_coinmetrics(linhas: list[dict]) -> list[tuple[date, float]]:
+    """MVRV Z-Score diario a partir das linhas da Coin Metrics, sem rede e sem banco.
+
+    Capitalizacao realizada = capitalizacao de mercado / MVRV. O Z-Score usa o
+    desvio expansivo de `mvrv_zscore`, a definicao original e a dos graficos
+    publicados. Linha malformada e pulada: um ponto ruim nao invalida a serie.
+    Valores com 4 casas, como a fonte anterior gravava.
+    """
+    dias: dict[date, tuple[float, float]] = {}
+    for row in linhas if isinstance(linhas, list) else []:
+        try:
+            dia = datetime.strptime(str(row["time"])[:10], "%Y-%m-%d").date()
+            mercado = float(row["CapMrktCurUSD"])
+            mvrv = float(row["CapMVRVCur"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if mercado <= 0 or mvrv <= 0 or not math.isfinite(mercado) or not math.isfinite(mvrv):
+            continue
+        dias[dia] = (mercado, mercado / mvrv)
+    if not dias:
+        return []
+    ordem = sorted(dias)
+    mercado_s = pd.Series([dias[d][0] for d in ordem])
+    realizado_s = pd.Series([dias[d][1] for d in ordem])
+    z = mvrv_zscore(mercado_s, realizado_s)
+    return [
+        (dia, round(float(valor), 4))
+        for dia, valor in zip(ordem, z, strict=True)
+        if math.isfinite(valor)
+    ]
 
 
 def reading_from_series(

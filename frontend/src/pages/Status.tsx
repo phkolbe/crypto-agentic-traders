@@ -184,8 +184,8 @@ function TabelaDependencias({ dependencias }: { dependencias: Checagem[] }) {
       </table>
       <p className="hint" style={{ marginTop: 8 }}>
         Checadas no máximo a cada 30 s, sem efeito colateral: o relógio público da exchange, a
-        saudação do SMTP, a leitura do próprio número no WhatsApp e só a conexão TLS do
-        bitcoin-data.com (a cota gratuita é baixa). Os timers do host (vigia e backup) ficam fora
+        saudação do SMTP, a leitura do próprio número no WhatsApp e só a conexão TLS da Coin
+        Metrics, fonte do MVRV (a série inteira só é baixada a cada 12 h). Os timers do host (vigia e backup) ficam fora
         do alcance do app e avisam pelo dead-man's switch.
       </p>
     </div>

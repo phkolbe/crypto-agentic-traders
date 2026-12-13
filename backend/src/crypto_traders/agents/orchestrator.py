@@ -1775,7 +1775,7 @@ class Orchestrator:
                 "message": (
                     f"O ultimo ponto do MVRV Z-Score em cache e de "
                     f"{ultimo if ultimo is not None else '(nenhum)'} ({idade}; limite de "
-                    f"{IDADE_MAXIMA_MVRV.days} dias). O provedor nao esta respondendo ou "
+                    f"{IDADE_MAXIMA_MVRV.days} dias). A Coin Metrics nao esta respondendo ou "
                     "mudou o formato. Enquanto isso o filtro de regime NAO se aplica: "
                     "compras passam sem a checagem de mercado caro."
                 ),

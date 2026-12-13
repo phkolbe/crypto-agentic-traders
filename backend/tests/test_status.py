@@ -356,19 +356,53 @@ async def test_mvrv_com_serie_velha_e_filtro_ligado_degrada(api):
     assert corpo["estado"] == "degradado"
 
 
-async def test_mvrv_com_filtro_desligado_nao_degrada_o_sistema(api):
+async def test_mvrv_velho_com_filtro_desligado_vira_aviso_com_a_data(api):
+    """CRYP-120: com o filtro desligado a serie parada nao notifica, mas aparece.
+
+    A serie do bitcoin-data.com ficou "parada" (7 dias de atraso) e so se via na
+    linha da dependencia. Agora vira incidente de aviso com a data do ultimo ponto.
+    """
     hoje = datetime.now(UTC).date()
-    api.orq.onchain = ProvedorFalso(hoje - timedelta(days=10))
+    ultimo = hoje - timedelta(days=10)
+    api.orq.onchain = ProvedorFalso(ultimo)
     api.orq.risk_manager.limits.mvrv_max_percentile = 1.0
     corpo = (await api.http.get("/api/status")).json()
     (mvrv,) = [d for d in corpo["dependencias"] if d["nome"] == "mvrv"]
     assert mvrv["estado"] == "degradado"
     assert mvrv["conta_no_geral"] is False
+    (incidente,) = [i for i in corpo["incidentes"] if i["tipo"] == "serie_mvrv_velha"]
+    assert incidente["severidade"] == "aviso"
+    assert ultimo.strftime("%d/%m/%Y") in incidente["titulo"]
+    assert corpo["estado"] == "degradado"
+
+
+async def test_mvrv_sem_serie_com_filtro_desligado_tambem_avisa(api):
+    api.orq.onchain = ProvedorFalso(None)
+    api.orq.risk_manager.limits.mvrv_max_percentile = 1.0
+    corpo = (await api.http.get("/api/status")).json()
+    (incidente,) = [i for i in corpo["incidentes"] if i["tipo"] == "serie_mvrv_velha"]
+    assert "nenhum" in incidente["titulo"]
+
+
+async def test_mvrv_em_dia_com_filtro_desligado_nao_abre_incidente(api):
+    api.orq.risk_manager.limits.mvrv_max_percentile = 1.0
+    corpo = (await api.http.get("/api/status")).json()
+    assert not [i for i in corpo["incidentes"] if i["tipo"] == "serie_mvrv_velha"]
     assert corpo["estado"] == "operacional"
 
 
+async def test_mvrv_velho_com_filtro_ligado_nao_duplica_o_incidente(api):
+    """Filtro ligado: o incidente da dependencia (e a notificacao) ja cobrem."""
+    hoje = datetime.now(UTC).date()
+    api.orq.onchain = ProvedorFalso(hoje - timedelta(days=10))
+    corpo = (await api.http.get("/api/status")).json()
+    tipos = [i["tipo"] for i in corpo["incidentes"]]
+    assert "serie_mvrv_velha" not in tipos
+    assert "dependencia_mvrv" in tipos
+
+
 async def test_mvrv_nao_chama_o_provedor(api):
-    """So a conexao TLS: a API gratuita tem cota baixa por hora."""
+    """So a conexao TLS: a serie inteira so e baixada pelo refresher, a cada 12 h."""
     await api.http.get("/api/status")
     assert api.sondas.chamadas.get("tls") == 1
 

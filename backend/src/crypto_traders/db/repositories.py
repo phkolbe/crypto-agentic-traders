@@ -1172,6 +1172,45 @@ class OnChainMetricRepository:
         result = await self._session.execute(stmt)
         return result.rowcount or 0
 
+    async def replace_many(self, metric: str, points: list[tuple[date, float]]) -> int:
+        """Grava sobrescrevendo o valor dos dias que ja existem; devolve os dias NOVOS.
+
+        Para troca de fonte (CRYP-120): a serie em cache passa a ser toda da fonte
+        nova, sem dias de uma fonte misturados aos da outra. `rowcount` de um
+        upsert conta tambem as linhas atualizadas, entao os novos sao contados
+        pelos dias que nao existiam.
+        """
+        if not points:
+            return 0
+        existentes = set(
+            (
+                await self._session.execute(
+                    select(orm.OnChainMetric.day).where(orm.OnChainMetric.metric == metric)
+                )
+            ).scalars()
+        )
+        agora = datetime.now(UTC)
+        rows = [
+            {"metric": metric, "day": day, "value": value, "fetched_at": agora}
+            for day, value in points
+        ]
+        dialect = self._session.bind.dialect.name if self._session.bind else "sqlite"
+        if dialect == "sqlite":
+            base = sqlite_insert(orm.OnChainMetric)
+        else:
+            from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+            base = pg_insert(orm.OnChainMetric)
+        # Lotes: o SQLite limita as variaveis por comando, e a serie tem ~1500 dias.
+        for inicio in range(0, len(rows), 500):
+            stmt = base.values(rows[inicio : inicio + 500])
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["metric", "day"],
+                set_={"value": stmt.excluded.value, "fetched_at": stmt.excluded.fetched_at},
+            )
+            await self._session.execute(stmt)
+        return sum(1 for day, _ in points if day not in existentes)
+
     async def series(self, metric: str) -> list[tuple[date, float]]:
         stmt = (
             select(orm.OnChainMetric.day, orm.OnChainMetric.value)
