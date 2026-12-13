@@ -635,8 +635,15 @@ Três diferenças em relação aos indicadores de preço, e todas mudam o uso:
    mercado inteiro, apostando na correlação do resto com o BTC.
 2. **É lento.** Move-se em meses. Em 4h é praticamente constante, então não gera
    sinal de entrada — serve de filtro.
-3. **Não vem da exchange.** Depende de provedor externo
-   (`bitcoin-data.com`), cacheado em `onchain_metrics`.
+3. **Não vem da exchange.** Depende de provedor externo, cacheado em
+   `onchain_metrics`. Desde 13/12/2026 (CRYP-120) é a **Coin Metrics Community API**
+   (gratuita, sem chave, uso não comercial com atribuição): capitalização de mercado
+   e MVRV diários desde 2010, de onde o sistema calcula o Z-Score (realizada =
+   mercado ÷ MVRV; desvio expansivo). Guarda os dias a partir de 08/09/2022, a
+   janela em que o percentil foi calibrado. A fonte anterior, o `bitcoin-data.com`,
+   passou em 11/09/2026 a entregar a série com 7 dias de atraso no plano gratuito,
+   e com o limite de 3 dias abaixo a série estava sempre velha. O Z-Score calculado
+   da Coin Metrics bate com o dele (correlação 1,0 em 1455 dias).
 
 ### Por que percentil e não o limiar clássico
 
@@ -689,7 +696,8 @@ E dado ausente não bloqueia nada — sem o provedor, o sistema volta ao
 comportamento sem filtro, que é o estado conhecido e testado. **Dado velho conta
 como ausente** desde 09/11/2026: com o último ponto mais antigo que 3 dias, a
 leitura vira `None` e sai o alerta `mvrv_stale` (uma vez por episódio, só com o
-filtro ligado). Antes, com o provedor fora do ar, o último percentil seguia valendo
+filtro ligado). Com o filtro desligado não há notificação, mas a tela **Status** abre
+um aviso "Série MVRV parada" com a data do último ponto (CRYP-120). Antes, com o provedor fora do ar, o último percentil seguia valendo
 por semanas.
 
 ### A série não pode congelar
