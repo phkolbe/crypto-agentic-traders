@@ -16,6 +16,7 @@ O script roda de verdade, no bash, com o `backup.sh` e o `restaurar.sh` de verda
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -93,11 +94,13 @@ def servidor(tmp_path):
         versao: str = "v0.3.0",
         modo: str = "dry_run",
         no_ar: str | None = "v0.2.0",
+        linhas_env: str = "",
         **extra: str,
     ):
         (pasta / ".env").write_text(
             f"PASTA={pasta.as_posix()}\nVERSAO_CRYPTO={versao}\nTS_HOSTNAME=crypto\n"
-            "TAILNET=exemplo.ts.net\nCRYPTO_LOGIN=dono@exemplo.com\nRESTIC_REPOSITORY=\n",
+            "TAILNET=exemplo.ts.net\nCRYPTO_LOGIN=dono@exemplo.com\nRESTIC_REPOSITORY=\n"
+            + linhas_env,
             encoding="utf-8",
             newline="\n",
         )
@@ -137,6 +140,50 @@ def _com(chamadas: list[str], trecho: str) -> list[str]:
 
 def _no_ar(servidor) -> str:
     return (servidor.pasta / "versao-no-ar").read_text(encoding="utf-8").strip()
+
+
+def _desde(servidor) -> list[str]:
+    linhas = (servidor.pasta / ".env").read_text(encoding="utf-8").splitlines()
+    return [linha.split("=", 1)[1] for linha in linhas if linha.startswith("APP_NO_AR_DESDE=")]
+
+
+DESDE_VELHO = "2026-11-10T12:00:00Z"
+
+
+def test_versao_nova_grava_quando_entrou_no_ar(servidor):
+    """O "no ar desde" da tela Status (GET /api/versao): uma linha so, com a hora de agora."""
+    resultado, _ = servidor(linhas_env=f"APP_NO_AR_DESDE={DESDE_VELHO}\n")
+    assert resultado.returncode == 0, resultado.stderr
+    (desde,) = _desde(servidor)
+    assert desde != DESDE_VELHO
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", desde)
+    # O resto do .env continua la.
+    assert "CRYPTO_LOGIN=dono@exemplo.com" in (servidor.pasta / ".env").read_text(encoding="utf-8")
+
+
+def test_reimplantar_a_mesma_versao_mantem_a_data(servidor):
+    resultado, _ = servidor(
+        versao="v0.3.0", no_ar="v0.3.0", linhas_env=f"APP_NO_AR_DESDE={DESDE_VELHO}\n"
+    )
+    assert resultado.returncode == 0, resultado.stderr
+    assert _desde(servidor) == [DESDE_VELHO]
+
+
+def test_mesma_versao_sem_data_ganha_uma(servidor):
+    """Primeira implantacao com a tela Status: a versao no ar ainda nao tinha data."""
+    resultado, _ = servidor(versao="v0.3.0", no_ar="v0.3.0")
+    assert resultado.returncode == 0, resultado.stderr
+    (desde,) = _desde(servidor)
+    assert desde
+
+
+def test_volta_automatica_devolve_a_data_da_anterior(servidor):
+    resultado, chamadas = servidor(
+        FALSO_SAUDE_NOVA="unhealthy", linhas_env=f"APP_NO_AR_DESDE={DESDE_VELHO}\n"
+    )
+    assert resultado.returncode == 1
+    assert _com(chamadas, "up -d --no-deps crypto")
+    assert _desde(servidor) == [DESDE_VELHO]
 
 
 def test_implantacao_saudavel_registra_a_versao_e_nao_volta(servidor):

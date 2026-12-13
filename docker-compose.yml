@@ -74,6 +74,10 @@ services:
       CORS_ORIGINS: http://127.0.0.1:${PORTA_CRYPTO:-8000},http://localhost:${PORTA_CRYPTO:-8000}
       LOG_JSON: "true"
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_ENDPOINT:-http://host.docker.internal:4318}
+      # Disponibilidade de 90 dias da tela Status: o Prometheus da maquina (o do
+      # pampufa-platform recebe as metricas crypto_* do coletor acima).
+      PROMETHEUS_URL: ${PROMETHEUS_URL:-http://host.docker.internal:9090}
+      APP_AMBIENTE: dev
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:

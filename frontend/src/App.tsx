@@ -12,6 +12,7 @@ import Notifications from './pages/Notifications'
 import Portfolio from './pages/Portfolio'
 import Radar from './pages/Radar'
 import RiskSettings from './pages/RiskSettings'
+import Status from './pages/Status'
 import Trades from './pages/Trades'
 
 /**
@@ -96,6 +97,7 @@ const ICONS: Record<string, JSX.Element> = {
       <path d="M7.5 15.5l3.5-4.5 3 2.5 4.5-6" {...traco} />
     </>
   ),
+  status: <path d="M3 12h4l2.5-6 4 12 2.5-6H21" {...traco} />,
 }
 
 const NAV = [
@@ -109,6 +111,7 @@ const NAV = [
   { to: '/agents', label: 'Agentes', icon: 'agents' },
   { to: '/notifications', label: 'Notificações', icon: 'notifications' },
   { to: '/backtest', label: 'Backtest', icon: 'backtest' },
+  { to: '/status', label: 'Status', icon: 'status' },
 ]
 
 /** Menu recolhido ou nao, lembrado no navegador entre uma visita e outra. */
@@ -203,6 +206,7 @@ export default function App() {
           <Route path="/agents" element={<Agents />} />
           <Route path="/notifications" element={<Notifications />} />
           <Route path="/backtest" element={<Backtest />} />
+          <Route path="/status" element={<Status />} />
           <Route path="*" element={<Navigate to="/dashboard" replace />} />
         </Routes>
       </main>

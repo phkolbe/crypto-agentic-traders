@@ -16,6 +16,7 @@
  * tela (o dialogo que diz o que vai acontecer) — e e assim que as paginas as usam.
  */
 
+import type { JanelaDeManutencao } from './status'
 import type { Money } from './types'
 
 export type Metodo = 'POST' | 'PUT' | 'DELETE'
@@ -160,5 +161,18 @@ export const pedidos = {
   excluirLancamento: (id: string): Pedido => ({
     metodo: 'DELETE',
     caminho: `/trades/${encodeURIComponent(id)}?confirm=true`,
+  }),
+
+  /** Depois do "Sim, agendar" da tela Status: o aviso aparece para quem abre a tela. */
+  agendarManutencao: (janela: JanelaDeManutencao): Pedido => ({
+    metodo: 'POST',
+    caminho: '/status/manutencoes',
+    corpo: { ...janela, confirm: true },
+  }),
+
+  /** Depois do "cancelar esta manutenção?" da linha. A linha fica, marcada como cancelada. */
+  cancelarManutencao: (id: number | string): Pedido => ({
+    metodo: 'DELETE',
+    caminho: `/status/manutencoes/${encodeURIComponent(String(id))}?confirm=true`,
   }),
 }

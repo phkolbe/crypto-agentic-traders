@@ -144,6 +144,12 @@ services:
       ACESSO_PROXY_TAILSCALE: crypto-prd-tailscale
       LOG_JSON: "true"
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_ENDPOINT:-}
+      # Tela Status: o Prometheus de onde ler a disponibilidade de 90 dias (vazio tira a
+      # secao) e quando esta versao entrou no ar (o implantar.sh grava no .env ao trocar de
+      # versao). Versao, commit e data do build vem da propria imagem (Dockerfile, APP_*).
+      PROMETHEUS_URL: ${PROMETHEUS_URL:-}
+      APP_NO_AR_DESDE: ${APP_NO_AR_DESDE:-}
+      APP_AMBIENTE: prd
     depends_on:
       migrar: {condition: service_completed_successfully}
     # A parada drena: o evento em processamento (a ordem no meio do envio) tem ate 20 s

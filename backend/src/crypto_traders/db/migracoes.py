@@ -166,6 +166,14 @@ def _v3_avaliacoes_das_estrategias(connection: Connection) -> None:
     Base.metadata.tables["strategy_evaluations"].create(connection, checkfirst=True)
 
 
+def _v4_manutencoes(connection: Connection) -> None:
+    """Tabela `manutencoes` (manutencao programada da tela Status, CRYP-119).
+
+    Mesmo caminho da v3: tabela nova e vazia, criada com `checkfirst`.
+    """
+    Base.metadata.tables["manutencoes"].create(connection, checkfirst=True)
+
+
 MIGRACOES: tuple[Migracao, ...] = (
     Migracao(1, "linha de base: o schema do create_all ate 09/11/2026", _linha_de_base),
     Migracao(
@@ -179,6 +187,7 @@ MIGRACOES: tuple[Migracao, ...] = (
         "strategy_evaluations: cada avaliacao de par x estrategia x candle (Radar)",
         _v3_avaliacoes_das_estrategias,
     ),
+    Migracao(4, "manutencoes: manutencao programada da tela Status", _v4_manutencoes),
 )
 VERSAO_ATUAL = MIGRACOES[-1].versao
 
