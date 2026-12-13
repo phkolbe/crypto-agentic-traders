@@ -5,28 +5,39 @@
       "nome": "rearmar_circuit_breaker",
       "metodo": "POST",
       "caminho": "/risk/circuit-breaker/reset",
-      "corpo": { "confirm": true },
+      "corpo": {
+        "confirm": true
+      },
       "status_esperado": 200
     },
     {
       "nome": "autorizar_capital",
       "metodo": "POST",
       "caminho": "/risk/capital/authorize",
-      "corpo": { "confirm": true, "expected_total_value": "5000" },
+      "corpo": {
+        "confirm": true,
+        "expected_total_value": "5000"
+      },
       "status_esperado": 200
     },
     {
       "nome": "alterar_limites",
       "metodo": "PUT",
       "caminho": "/risk/config",
-      "corpo": { "cooldown_seconds": 300, "confirm": true },
+      "corpo": {
+        "cooldown_seconds": 300,
+        "confirm": true
+      },
       "status_esperado": 200
     },
     {
       "nome": "alterar_negocio",
       "metodo": "PUT",
       "caminho": "/trading/config",
-      "corpo": { "timeframe": "4h", "confirm": true },
+      "corpo": {
+        "timeframe": "4h",
+        "confirm": true
+      },
       "status_esperado": 200
     },
     {
@@ -90,6 +101,24 @@
       "nome": "excluir_lancamento",
       "metodo": "DELETE",
       "caminho": "/trades/ID_DO_LANCAMENTO?confirm=true",
+      "status_esperado": 204
+    },
+    {
+      "nome": "agendar_manutencao",
+      "metodo": "POST",
+      "caminho": "/status/manutencoes",
+      "corpo": {
+        "inicio": "2099-01-10T13:00:00.000Z",
+        "fim": "2099-01-10T15:00:00.000Z",
+        "descricao": "Trocar o servidor",
+        "confirm": true
+      },
+      "status_esperado": 201
+    },
+    {
+      "nome": "cancelar_manutencao",
+      "metodo": "DELETE",
+      "caminho": "/status/manutencoes/ID_DA_MANUTENCAO?confirm=true",
       "status_esperado": 204
     }
   ]

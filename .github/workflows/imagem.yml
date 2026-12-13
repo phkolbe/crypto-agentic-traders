@@ -92,6 +92,14 @@ jobs:
             echo "::error::ghcr.io/phkolbe/crypto:$GITHUB_REF_NAME ja existe; versao publicada nao e sobrescrita (use outra tag)."
             exit 1
           fi
+      - name: A tag e a versao do pyproject.toml
+        if: github.ref_type == 'tag'
+        run: |
+          codigo="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -1)"
+          if [ "${GITHUB_REF_NAME#v}" != "$codigo" ]; then
+            echo "::error::A tag $GITHUB_REF_NAME nao e a versao do pyproject.toml ($codigo): a tela Status mostraria uma e o codigo seria outro."
+            exit 1
+          fi
       - id: meta
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
@@ -102,6 +110,13 @@ jobs:
           labels: |
             org.opencontainers.image.title=crypto
             org.opencontainers.image.vendor=Grupo SR
+      # Versao, commit e data do build vao para a imagem (APP_*, Dockerfile) e dali para
+      # o GET /api/versao e a tela Status. A versao e a tag sem o `v` (ou sha-<curto> no
+      # workflow_dispatch); a data e a do rotulo org.opencontainers.image.created.
+      - id: versao
+        env:
+          VERSAO: ${{ steps.meta.outputs.version }}
+        run: echo "versao=${VERSAO#v}" >>"$GITHUB_OUTPUT"
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
@@ -109,6 +124,10 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            APP_VERSAO=${{ steps.versao.outputs.versao }}
+            APP_COMMIT=${{ github.sha }}
+            APP_DATA_BUILD=${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.created'] }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           provenance: false

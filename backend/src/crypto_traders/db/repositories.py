@@ -1280,3 +1280,72 @@ class RiskConfigRepository:
         config.circuit_breaker_active = False
         config.circuit_breaker_reason = None
         config.circuit_breaker_tripped_at = None
+
+
+class ManutencaoRepository:
+    """Manutencao programada (tela Status). O rastro de quem fez fica no `audit_log`."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def agendar(self, *, inicio: datetime, fim: datetime, descricao: str) -> orm.Manutencao:
+        linha = orm.Manutencao(inicio=inicio, fim=fim, descricao=descricao)
+        self._session.add(linha)
+        await self._session.flush()
+        return linha
+
+    async def cancelar(self, manutencao_id: int, quando: datetime) -> orm.Manutencao | None:
+        """Marca como cancelada. `None` se nao existe, ja acabou ou ja foi cancelada."""
+        linha = await self._session.get(orm.Manutencao, manutencao_id)
+        if linha is None or linha.cancelada_em is not None:
+            return None
+        if _com_fuso(linha.fim) <= quando:
+            return None
+        linha.cancelada_em = quando
+        await self._session.flush()
+        return linha
+
+    async def vigentes(self, agora: datetime, limite: int = 20) -> list[orm.Manutencao]:
+        """As que ainda nao acabaram e nao foram canceladas, da mais proxima para a mais longe."""
+        stmt = (
+            select(orm.Manutencao)
+            .where(orm.Manutencao.cancelada_em.is_(None), orm.Manutencao.fim > agora)
+            .order_by(orm.Manutencao.inicio)
+            .limit(limite)
+        )
+        return list((await self._session.execute(stmt)).scalars().all())
+
+
+def _com_fuso(valor: datetime) -> datetime:
+    """O SQLite devolve `DateTime(timezone=True)` sem fuso; o valor gravado e UTC."""
+    return valor if valor.tzinfo is not None else valor.replace(tzinfo=UTC)
+
+
+class EventosDeStatusRepository:
+    """Leitura do `audit_log` para o historico de incidentes da tela Status."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def desde(
+        self, acoes: Sequence[str], inicio: datetime, limite: int = 500
+    ) -> list[orm.AuditLog]:
+        """As linhas com estas acoes a partir de `inicio`, da mais velha para a mais nova."""
+        stmt = (
+            select(orm.AuditLog)
+            .where(orm.AuditLog.action.in_(list(acoes)), orm.AuditLog.timestamp >= inicio)
+            .order_by(orm.AuditLog.timestamp.desc(), orm.AuditLog.id.desc())
+            .limit(limite)
+        )
+        linhas = list((await self._session.execute(stmt)).scalars().all())
+        linhas.reverse()
+        return linhas
+
+    async def ultima(self, acoes: Sequence[str]) -> orm.AuditLog | None:
+        stmt = (
+            select(orm.AuditLog)
+            .where(orm.AuditLog.action.in_(list(acoes)))
+            .order_by(orm.AuditLog.timestamp.desc(), orm.AuditLog.id.desc())
+            .limit(1)
+        )
+        return (await self._session.execute(stmt)).scalars().first()

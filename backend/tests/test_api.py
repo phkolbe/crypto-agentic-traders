@@ -23,7 +23,11 @@ from pydantic import BaseModel
 
 from crypto_traders.api.app import create_app
 from crypto_traders.api.routes import ws as ws_module
-from crypto_traders.db.repositories import PortfolioSnapshotRepository, TradeRepository
+from crypto_traders.db.repositories import (
+    ManutencaoRepository,
+    PortfolioSnapshotRepository,
+    TradeRepository,
+)
 from crypto_traders.db.session import session_scope
 from crypto_traders.domain.enums import Side, TradeOrigin
 from crypto_traders.domain.models import PortfolioSnapshot
@@ -1740,7 +1744,13 @@ class TestContratoDasTelas:
                 origin=TradeOrigin.MANUAL, mode="manual",
             )
             id_lancamento = lancamento.id
-        return http, id_lancamento
+            manutencao = await ManutencaoRepository(session).agendar(
+                inicio=datetime.now(UTC) + timedelta(days=1),
+                fim=datetime.now(UTC) + timedelta(days=1, hours=2),
+                descricao="manutencao de teste",
+            )
+            id_manutencao = str(manutencao.id)
+        return http, id_lancamento, id_manutencao
 
     def test_o_contrato_cobre_as_mutacoes_que_estavam_quebradas(self):
         nomes = {pedido["nome"] for pedido in _pedidos_das_telas()}
@@ -1751,9 +1761,11 @@ class TestContratoDasTelas:
         "pedido", _pedidos_das_telas(), ids=lambda pedido: pedido["nome"]
     )
     async def test_a_api_aceita_o_que_a_tela_envia(self, pronto, pedido):
-        http, id_lancamento = pronto
+        http, id_lancamento, id_manutencao = pronto
         # A tela prefixa com `RAIZ/api`; o app de teste e o interno, montado em `/api`.
-        url = "/api" + pedido["caminho"].replace("ID_DO_LANCAMENTO", id_lancamento)
+        url = "/api" + pedido["caminho"].replace("ID_DO_LANCAMENTO", id_lancamento).replace(
+            "ID_DA_MANUTENCAO", id_manutencao
+        )
         argumentos = {"json": pedido["corpo"]} if "corpo" in pedido else {}
 
         resposta = await http.request(pedido["metodo"], url, **argumentos)
@@ -1765,7 +1777,7 @@ class TestContratoDasTelas:
 
     async def test_o_defeito_existe_o_post_sem_corpo_da_400(self, pronto):
         """O par do conserto: o pedido que a tela mandava ate 09/11."""
-        http, _ = pronto
+        http, _, _ = pronto
         for caminho in ("/api/risk/circuit-breaker/reset", "/api/risk/capital/authorize"):
             resposta = await http.post(caminho)
             assert resposta.status_code == 400, f"{caminho}: {resposta.status_code}"

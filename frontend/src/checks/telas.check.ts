@@ -106,6 +106,14 @@ import {
 } from '../api/mutacoes'
 import contratoDasMutacoes from './contrato-mutacoes.json'
 import {
+  classeDoDia,
+  classeDoEstado,
+  commitCurto,
+  janelaDoFormulario,
+  notaEmDestaque,
+  type Versao,
+} from '../api/status'
+import {
   amostragemTipica,
   casasParaPasso,
   resumoDaSerie,
@@ -1568,6 +1576,12 @@ const montados: Record<string, Pedido> = {
     true,
   ),
   excluir_lancamento: pedidos.excluirLancamento('ID_DO_LANCAMENTO'),
+  agendar_manutencao: pedidos.agendarManutencao({
+    inicio: '2099-01-10T13:00:00.000Z',
+    fim: '2099-01-10T15:00:00.000Z',
+    descricao: 'Trocar o servidor',
+  }),
+  cancelar_manutencao: pedidos.cancelarManutencao('ID_DA_MANUTENCAO'),
 }
 
 const pedidosDoContrato: { nome: string; metodo: string; caminho: string; corpo?: unknown }[] =
@@ -2545,6 +2559,68 @@ verifica(
   'folga maior em Configuracoes adia o vermelho do card',
   vereditoDoPulso({ ...pulsoMedido, folga_alerta_segundos: 12 * 3600 }, new Date('2026-12-07T06:00:00Z'))
     .nivel === 'ok',
+)
+
+// ===========================================================================
+bloco('Tela Status (CRYP-119)')
+
+verifica(
+  'dia sem historico no Prometheus e cinza, nao vermelho: o sistema nao esteve fora',
+  classeDoDia(null) === 'dia-sem-dado' && classeDoDia(0) === 'dia-fora',
+)
+verifica(
+  'dia inteiro saudavel e verde; com uma hora fora (95,8%) e amarelo',
+  classeDoDia(100) === 'dia-ok' && classeDoDia(95.8) === 'dia-parcial',
+)
+verifica(
+  'pausado e nao configurado nao pintam de vermelho nem de verde',
+  classeDoEstado('pausado') === 'badge-neutral' &&
+    classeDoEstado('nao_configurado') === 'badge-neutral' &&
+    classeDoEstado('fora') === 'badge-negative',
+)
+verifica('commit curto tem 7 caracteres', commitCurto('0250902abcdef') === '0250902')
+const versaoLocal: Versao = {
+  servico: 'crypto',
+  versao: 'local',
+  commit: null,
+  data_build: null,
+  no_ar_desde: null,
+  ambiente: 'dev',
+}
+const notasDeExemplo = [
+  { versao: 'Não publicado', data: null, itens: ['a'] },
+  { versao: '0.5.1', data: '2026-12-07', itens: ['b'] },
+]
+verifica(
+  'em dev a nota em destaque e a da versao do codigo',
+  notaEmDestaque(notasDeExemplo, versaoLocal, '0.5.1') === 1,
+)
+verifica(
+  'versao sem nota propria destaca a primeira secao',
+  notaEmDestaque(notasDeExemplo, { ...versaoLocal, versao: '0.6.0' }, '0.6.0') === 0,
+)
+verifica(
+  'manutencao sai do formulario em UTC com Z (a API recusa data sem fuso)',
+  (() => {
+    const janela = janelaDoFormulario({
+      inicio: '2099-01-10T10:00',
+      fim: '2099-01-10T12:00',
+      descricao: '  Trocar o servidor ',
+    })
+    return (
+      janela !== null &&
+      janela.inicio.endsWith('Z') &&
+      janela.descricao === 'Trocar o servidor' &&
+      Date.parse(janela.fim) - Date.parse(janela.inicio) === 2 * 3600_000
+    )
+  })(),
+)
+verifica(
+  'fim antes do inicio ou descricao vazia nao vira pedido',
+  janelaDoFormulario({ inicio: '2099-01-10T12:00', fim: '2099-01-10T10:00', descricao: 'abc' }) ===
+    null &&
+    janelaDoFormulario({ inicio: '2099-01-10T10:00', fim: '2099-01-10T12:00', descricao: ' ' }) ===
+      null,
 )
 
 // ===========================================================================

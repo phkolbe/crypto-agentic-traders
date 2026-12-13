@@ -749,7 +749,7 @@ class TestRadarNoPostgres:
         url, url_app, usuario = pg["dono"], pg["app"], pg["usuario_app"]
         await _banco_v1(url)
         assert await _migrar(url, usuario) == 0
-        assert VERSAO_ATUAL == 3
+        assert VERSAO_ATUAL >= 3  # a tabela do Radar entrou na migracao 3
 
         # O usuario da aplicacao (nao e dono) grava, sobrescreve, le e poda.
         cfg = Settings(database_url=url_app)

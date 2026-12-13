@@ -9,6 +9,7 @@
 # Ordem: imagens -> Postgres (espera saudavel) -> backup (se ja ha schema) -> migrar ->
 # sistema (espera saudavel, ate IMPLANTAR_ESPERA_SEGUNDOS, padrao 180) -> confere a trava
 # (sem o login, 403) -> no Tailscale -> registra a versao em $PASTA/versao-no-ar.
+# Ao trocar de versao, grava APP_NO_AR_DESDE no .env (o "no ar desde" da tela Status).
 # `--local`: sem pull e sem o no Tailscale (a API fica so na rede da stack; a trava e
 # conferida igual).
 #
@@ -48,6 +49,15 @@ for f in .env crypto.env; do
   [ -f "$PASTA/$f" ] || { echo "Falta $PASTA/$f (preparar.sh)." >&2; exit 1; }
 done
 valor() { grep "^$1=" "$2" | tail -1 | cut -d= -f2- || true; }
+# Troca (ou acrescenta) CHAVE=valor no .env sem mudar dono nem permissao do arquivo.
+gravar_no_env() {
+  local tmp
+  tmp="$(mktemp "$PASTA/.env.XXXXXX")"
+  grep -v "^$1=" "$PASTA/.env" >"$tmp" || true
+  printf '%s=%s\n' "$1" "$2" >>"$tmp"
+  cat "$tmp" >"$PASTA/.env"
+  rm -f "$tmp"
+}
 passo() { printf '\n== %s\n' "$*"; }
 alarme() { echo "$*" >&2; logger -t crypto-implantacao -p user.err "$*" 2>/dev/null || true; }
 
@@ -165,7 +175,8 @@ voltar_atras() {
     }
   fi
   passo "Voltando para $ANTERIOR"
-  VERSAO_CRYPTO="$ANTERIOR" "${C[@]}" up -d --no-deps crypto || true
+  gravar_no_env APP_NO_AR_DESDE "$DESDE_ANTERIOR"
+  APP_NO_AR_DESDE="$DESDE_ANTERIOR" VERSAO_CRYPTO="$ANTERIOR" "${C[@]}" up -d --no-deps crypto || true
   if esperar_saude && conferir_trava; then
     alarme "A $VERSAO falhou; VOLTOU para $ANTERIOR (saudavel, trava conferida). O $PASTA/.env ainda pede VERSAO_CRYPTO=$VERSAO."
     return 0
@@ -181,6 +192,14 @@ falhou() {
   voltar_atras || true
   exit 1
 }
+
+# "No ar desde" da tela Status (GET /api/versao): muda so quando a versao muda. Reimplantar
+# a mesma versao (troca de .env, de imagem base) mantem a data. Na volta automatica, a data
+# da anterior volta junto (voltar_atras).
+DESDE_ANTERIOR="$(valor APP_NO_AR_DESDE "$PASTA/.env")"
+if [ "$VERSAO" != "$ANTERIOR" ] || [ -z "$DESDE_ANTERIOR" ]; then
+  gravar_no_env APP_NO_AR_DESDE "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+fi
 
 passo "Migrar e subir o sistema"
 "${C[@]}" up -d crypto || falhou "O migrar ou a subida da $VERSAO falhou."

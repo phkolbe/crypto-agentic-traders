@@ -52,6 +52,9 @@ class OnChainProvider:
         self._last_fetch: datetime | None = None
         self._velho_avisado = False
         """O `onchain.mvrv_stale` ja saiu neste episodio de serie envelhecida."""
+        self.ultima_busca: dict[str, object] | None = None
+        """A ultima ida ao provedor: `{"em", "ok", "erro"}` (a tela Status le daqui,
+        sem chamar o provedor de novo: a API gratuita tem cota baixa por hora)."""
 
     async def refresh_mvrv(self, force: bool = False) -> int:
         """Baixa a serie e grava o que ainda nao existe. Devolve quantos pontos novos."""
@@ -70,6 +73,7 @@ class OnChainProvider:
                 payload = response.json()
         except Exception as exc:
             log.error("onchain.mvrv_fetch_failed", error=str(exc), url=MVRV_URL)
+            self.ultima_busca = {"em": now, "ok": False, "erro": str(exc) or type(exc).__name__}
             return 0
 
         pontos: list[tuple[date, float]] = []
@@ -87,12 +91,14 @@ class OnChainProvider:
 
         if not pontos:
             log.error("onchain.mvrv_empty_payload", url=MVRV_URL)
+            self.ultima_busca = {"em": now, "ok": False, "erro": "resposta sem pontos validos"}
             return 0
 
         async with session_scope(self._settings) as session:
             novos = await OnChainMetricRepository(session).upsert_many(METRIC_MVRV, pontos)
 
         self._last_fetch = now
+        self.ultima_busca = {"em": now, "ok": True, "erro": None}
         log.info(
             "onchain.mvrv_refreshed",
             pontos=len(pontos),

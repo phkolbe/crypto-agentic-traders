@@ -752,6 +752,26 @@ class RiskConfig(Base):
     )
 
 
+class Manutencao(Base):
+    """Manutencao programada, cadastrada na tela Status (decisao do Paulo, 13/12/2026).
+
+    Cancelar grava `cancelada_em` em vez de apagar: a linha continua dizendo o que
+    foi anunciado. Quem agendou e quem cancelou ficam no `audit_log`
+    (`manutencao_agendada`, `manutencao_cancelada`). Nao e trilha append-only --
+    o cancelamento e um UPDATE de proposito.
+    """
+
+    __tablename__ = "manutencoes"
+    __table_args__ = (Index("ix_manutencoes_fim", "fim"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    inicio: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    fim: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    descricao: Mapped[str] = mapped_column(Text)
+    criada_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    cancelada_em: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class AuditoriaImutavelError(RuntimeError):
     """Tentativa de alterar ou apagar linha de uma trilha append-only."""
 

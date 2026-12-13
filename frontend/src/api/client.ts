@@ -22,6 +22,7 @@ import type {
 import type { ItemDoFeed } from './atividade'
 import { pedidos, type LancamentoManual, type Pedido } from './mutacoes'
 import { RAIZ } from './raiz'
+import type { Disponibilidade, JanelaDeManutencao, Manutencao, Status, Versao } from './status'
 
 const BASE = `${RAIZ}/api`
 
@@ -72,6 +73,13 @@ function enviar<T>(pedido: Pedido): Promise<T> {
 
 export const api = {
   health: () => request<Health>('/health'),
+
+  status: () => request<Status>('/status'),
+  versao: () => request<Versao>('/versao'),
+  disponibilidade: () => request<Disponibilidade>('/status/disponibilidade'),
+  agendarManutencao: (janela: JanelaDeManutencao) =>
+    enviar<Manutencao>(pedidos.agendarManutencao(janela)),
+  cancelarManutencao: (id: number) => enviar<void>(pedidos.cancelarManutencao(id)),
 
   portfolio: () => request<PortfolioSummary>('/portfolio'),
   portfolioHistory: (periodo: { start: string; end: string }) =>

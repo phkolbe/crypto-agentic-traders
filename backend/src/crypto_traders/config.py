@@ -472,6 +472,25 @@ class Settings(BaseSettings):
     Vazio desliga traces, logs e metricas por OTLP; o log continua no console.
     """
 
+    prometheus_url: str = ""
+    """Raiz do Prometheus que recebe as metricas `crypto_*`, ex. `http://127.0.0.1:9090`.
+
+    So leitura: a tela Status consulta dele a disponibilidade dos ultimos 90 dias.
+    Vazio (a producao ate o CRYP-110) tira a secao da tela.
+    """
+
+    # --- Versao no ar (contrato comum de `/versao`, ver `versao.py`) ------
+    # Vem da imagem (build-args do workflow `imagem.yml`) e do `implantar.sh`;
+    # nada disto e escolha de negocio. Vazio no desenvolvimento.
+    app_versao: str = ""
+    app_commit: str = ""
+    app_data_build: str = ""
+    app_no_ar_desde: str = ""
+    """Quando esta versao entrou no ar: o `implantar.sh` grava ao trocar de versao."""
+
+    app_ambiente: str = ""
+    """`prd`, `dev`...; vazio usa `environment`."""
+
     # --- Event bus --------------------------------------------------------
     event_bus: str = Field(default="memory", pattern="^(memory|redis)$")
     redis_url: str = "redis://localhost:6379/0"

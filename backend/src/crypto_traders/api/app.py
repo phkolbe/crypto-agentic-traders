@@ -24,6 +24,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
+from .. import __version__
 from ..config import PROJECT_ROOT, get_settings
 from ..logging_setup import get_logger
 from .deps import HOSTS_LOOPBACK, origem_confiavel, settings_dep
@@ -35,6 +36,7 @@ from .routes import (
     portfolio,
     radar,
     risk,
+    status,
     trades,
     trading_config,
     ws,
@@ -73,7 +75,7 @@ def create_app(orchestrator: Orchestrator | None = None) -> FastAPI:
     app = FastAPI(
         title="crypto-agentic-traders",
         description=DESCRIPTION,
-        version="0.5.1",
+        version=__version__,
         lifespan=lifespan,
     )
     app.state.orchestrator = orchestrator
@@ -135,6 +137,7 @@ def create_app(orchestrator: Orchestrator | None = None) -> FastAPI:
     app.include_router(trading_config.router, prefix="/api", tags=["configuracao"])
     app.include_router(atividade.router, prefix="/api", tags=["atividade"])
     app.include_router(radar.router, prefix="/api", tags=["radar"])
+    app.include_router(status.router, prefix="/api", tags=["status"])
     app.include_router(ws.router, tags=["tempo real"])
     _servir_telas(app, PROJECT_ROOT / "frontend" / "dist")
 

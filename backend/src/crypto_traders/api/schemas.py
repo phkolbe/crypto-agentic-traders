@@ -9,7 +9,7 @@ precisa e formata para exibicao.
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -904,3 +904,125 @@ class SilenciosOut(BaseModel):
     """Prazo do alerta de silencio no timeframe (CRYP-104): um candle mais a folga."""
     alerta_aberto: AlertaRadarOut | None = None
     """O episodio de silencio em curso (o ultimo alerta, se nao foi o da volta), ou `null`."""
+
+
+# ---------------------------------------------------------------------------
+# Status page (CRYP-119)
+class VersaoOut(BaseModel):
+    """Contrato comum de versao dos produtos (Pampufa, Nagare, ArchSmith, Crypto)."""
+
+    servico: str
+    versao: str
+    """`local` no desenvolvimento, sem as variaveis `APP_*`."""
+
+    commit: str | None
+    data_build: str | None
+    no_ar_desde: str | None
+    ambiente: str
+
+
+class ChecagemOut(BaseModel):
+    nome: str
+    rotulo: str
+    estado: Literal["operacional", "degradado", "fora", "nao_configurado"]
+    detalhe: str
+    latencia_ms: float | None
+    verificado_em: datetime
+    conta_no_geral: bool
+
+
+class ServicoOut(BaseModel):
+    nome: str
+    rotulo: str
+    tipo: Literal["agente", "tarefa"]
+    critico: bool
+    estado: Literal["operacional", "degradado", "fora", "pausado"]
+    detalhe: str
+    ultimo_sinal: datetime | None
+    verificado_em: datetime
+
+
+class IncidenteOut(BaseModel):
+    tipo: str
+    titulo: str
+    severidade: Literal["critico", "aviso"]
+    detalhe: str | None
+    desde: datetime | None
+
+
+class EventoOut(BaseModel):
+    quando: datetime
+    acao: str
+    titulo: str
+    severidade: Literal["critico", "aviso", "resolvido", "info"]
+    detalhe: str | None
+
+
+class ManutencaoOut(BaseModel):
+    id: int
+    inicio: datetime
+    fim: datetime
+    descricao: str
+    em_andamento: bool
+
+
+class ManutencaoIn(BaseModel):
+    inicio: AwareDatetime
+    fim: AwareDatetime
+    descricao: str = Field(min_length=3, max_length=500)
+    confirm: bool = Field(
+        default=False,
+        description="Confirmacao explicita: a manutencao aparece para quem abre a tela Status.",
+    )
+
+    @field_validator("descricao")
+    @classmethod
+    def _sem_espacos_nas_pontas(cls, valor: str) -> str:
+        valor = valor.strip()
+        if len(valor) < 3:
+            raise ValueError("descreva a manutencao em pelo menos 3 letras")
+        return valor
+
+
+class NotaDaVersaoOut(BaseModel):
+    versao: str
+    data: str | None
+    itens: list[str]
+
+
+class StatusOut(BaseModel):
+    gerado_em: datetime
+    estado: Literal["operacional", "degradado", "fora"]
+    resumo: str
+    modo: str | None
+    """`dry_run`, `testnet` ou `live`; None com os agentes parados."""
+
+    exchange: str
+    versao: VersaoOut
+    versao_codigo: str
+    """A versao do codigo (`pyproject.toml`), ao lado do `versao` da imagem."""
+
+    processo_no_ar_desde: datetime | None
+    servicos: list[ServicoOut]
+    dependencias: list[ChecagemOut]
+    incidentes: list[IncidenteOut]
+    historico: list[EventoOut]
+    manutencoes: list[ManutencaoOut]
+    notas: list[NotaDaVersaoOut]
+    disponibilidade_configurada: bool
+    saude: HealthOut | None
+    """O `GET /api/health` de sempre, junto; None com os agentes parados."""
+
+
+class DiaDisponivelOut(BaseModel):
+    dia: date
+    pct: float | None
+    """Percentual do dia com os agentes criticos saudaveis; None antes do historico."""
+
+
+class DisponibilidadeOut(BaseModel):
+    configurada: bool
+    fonte: str | None
+    dias: list[DiaDisponivelOut]
+    media_pct: float | None
+    erro: str | None

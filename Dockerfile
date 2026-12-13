@@ -48,6 +48,8 @@ RUN useradd --uid 10001 --user-group --no-create-home --home-dir /app servico
 WORKDIR /app
 COPY --from=deps /app /app
 COPY --from=telas /src/frontend/dist frontend/dist
+# Notas da versao: a tela Status le as ultimas secoes (versao.py).
+COPY CHANGELOG.md ./
 # data/: so o caminho padrao do SQLite (nao usado com DATABASE_URL); fica gravavel.
 RUN mkdir -p data && chown servico:servico data
 # API_HOST=0.0.0.0 so DENTRO do conteiner: a porta nunca e publicada fora do
@@ -63,6 +65,15 @@ EXPOSE 8000
 # (implantacao/producao/systemd/crypto-vigia.*).
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
     CMD ["python", "-c", "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ[\"API_PORT\"]}/crypto-traders/api/health?sonda=1', timeout=4)"]
+# Versao, commit e data do build, para o `GET /api/versao` (contrato comum dos produtos)
+# e a tela Status. Vem da tag pelo workflow imagem.yml (docker/metadata-action); sem os
+# build-args (build local, CI), a versao e "local". Por ultimo: so estas camadas mudam a
+# cada build. A data em que a versao ENTROU NO AR nao e daqui: e o APP_NO_AR_DESDE que o
+# implantar.sh grava.
+ARG APP_VERSAO=local
+ARG APP_COMMIT=
+ARG APP_DATA_BUILD=
+ENV APP_VERSAO=${APP_VERSAO} APP_COMMIT=${APP_COMMIT} APP_DATA_BUILD=${APP_DATA_BUILD}
 # exec form: o processo e o PID 1 e recebe o SIGTERM do `docker stop` (desligamento limpo).
 STOPSIGNAL SIGTERM
 CMD ["crypto-traders", "run"]
