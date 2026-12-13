@@ -641,3 +641,47 @@ async def test_smtp_com_saudacao_de_erro_falha():
     async with servidor:
         with pytest.raises(RuntimeError, match="saudação inesperada"):
             await st.sondar_smtp("127.0.0.1", porta, tls_implicito=False)
+
+
+# ---------------------------------------------------------------------------
+# Postgres de verdade: a migracao 4 e o usuario da aplicacao
+# ---------------------------------------------------------------------------
+from test_migracoes import POSTGRES_TEST_URL, _banco_v1, _migrar, pg  # noqa: E402, F401
+
+from crypto_traders.db.migracoes import VERSAO_ATUAL  # noqa: E402
+from crypto_traders.db.repositories import ManutencaoRepository  # noqa: E402
+from crypto_traders.db.session import dispose_engine, init_db  # noqa: E402
+
+
+@pytest.mark.skipif(not POSTGRES_TEST_URL, reason="POSTGRES_TEST_URL nao definida")
+class TestManutencaoNoPostgres:
+    async def test_banco_antigo_ganha_a_tabela_e_a_aplicacao_agenda_e_cancela(
+        self,
+        pg,  # noqa: F811 (a fixture vem de test_migracoes)
+    ):
+        url, url_app, usuario = pg["dono"], pg["app"], pg["usuario_app"]
+        await _banco_v1(url)
+        assert await _migrar(url, usuario) == 0
+        assert VERSAO_ATUAL >= 4
+
+        # O usuario da aplicacao (nao e dono) agenda, le e cancela.
+        cfg = Settings(database_url=url_app)
+        await init_db(cfg, migrar=False)
+        agora = datetime(2099, 1, 10, 12, tzinfo=UTC)
+        try:
+            async with session_scope(cfg) as session:
+                criada = await ManutencaoRepository(session).agendar(
+                    inicio=agora + timedelta(hours=1),
+                    fim=agora + timedelta(hours=3),
+                    descricao="Trocar o servidor",
+                )
+                id_ = criada.id
+            async with session_scope(cfg) as session:
+                vigentes = await ManutencaoRepository(session).vigentes(agora)
+                assert [m.id for m in vigentes] == [id_]
+            async with session_scope(cfg) as session:
+                assert await ManutencaoRepository(session).cancelar(id_, agora) is not None
+            async with session_scope(cfg) as session:
+                assert await ManutencaoRepository(session).vigentes(agora) == []
+        finally:
+            await dispose_engine()
