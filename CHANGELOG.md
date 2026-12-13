@@ -7,7 +7,7 @@ Formato: uma seção `## [X.Y.Z] — AAAA-MM-DD` por tag e, no topo, `## [Não p
 e ainda não virou tag. Ao publicar, a seção `Não publicado` ganha o número e a data da tag; o teste
 `test_o_changelog_tem_a_versao_do_codigo` reprova uma versão do `pyproject.toml` sem seção aqui.
 
-## [Não publicado]
+## [0.6.0] — 2026-12-13
 
 - Tela **Status** no menu: estado geral, serviços, dependências externas com latência, modo em destaque, versão e
   datas, incidentes, manutenção programada, disponibilidade de 90 dias (com Prometheus) e estas notas (CRYP-119).
