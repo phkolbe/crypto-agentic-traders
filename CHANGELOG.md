@@ -7,7 +7,7 @@ Formato: uma seção `## [X.Y.Z] — AAAA-MM-DD` por tag e, no topo, `## [Não p
 e ainda não virou tag. Ao publicar, a seção `Não publicado` ganha o número e a data da tag; o teste
 `test_o_changelog_tem_a_versao_do_codigo` reprova uma versão do `pyproject.toml` sem seção aqui.
 
-## [Não publicado]
+## [0.7.0] — 2026-12-19
 
 - A Coinbase opera junto com a Binance (CRYP-118): cada compra vai para onde estiver mais barata com a taxa da
   conta, o aumento de posição fica na exchange onde ela já está, e venda, stop e alvo saem de onde o ativo está.
