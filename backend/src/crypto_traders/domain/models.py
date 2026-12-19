@@ -187,6 +187,11 @@ class Position(DomainModel):
     (auditoria de 09/11/2026, dados M2).
     """
 
+    por_exchange: dict[str, Decimal] = Field(default_factory=dict)
+    """Quanto de `quantity` esta em cada exchange (CRYP-118). Vazio = tudo na
+    exchange de referencia, o caso de sempre. A venda, o stop e o alvo saem de onde
+    o ativo esta; o risco (exposicao, vagas, circuit breaker) olha a soma."""
+
     @property
     def market_value(self) -> Decimal:
         if self.current_price is None:

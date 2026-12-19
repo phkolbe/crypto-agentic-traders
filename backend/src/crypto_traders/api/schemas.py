@@ -41,6 +41,8 @@ class PositionOut(MoneyModel):
     current_price: Decimal | None = None
     market_value: Decimal = Decimal(0)
     unrealized_pnl: Decimal = Decimal(0)
+    por_exchange: dict[str, Decimal] = Field(default_factory=dict)
+    """Quanto da posicao esta em cada exchange (CRYP-118); vazio = so a de referencia."""
 
 
 class PortfolioOut(MoneyModel):
@@ -303,6 +305,7 @@ class RiskConfigOut(MoneyModel):
     cooldown_seconds: int
     mvrv_max_percentile: float
     authorized_capital: Decimal | None = None
+    authorized_capital_coinbase: Decimal | None = None
     circuit_breaker_active: bool = False
     circuit_breaker_reason: str | None = None
 
@@ -354,6 +357,15 @@ class RiskConfigIn(BaseModel):
             "depositos futuros, fica disponivel sem novo aval."
         ),
     )
+    authorized_capital_coinbase: Decimal | None = Field(
+        default=None,
+        ge=0,
+        description="Capital autorizado na conta da Coinbase (CRYP-118, um por exchange).",
+    )
+    clear_authorized_capital_coinbase: bool = Field(
+        default=False,
+        description="Remove o portao da conta da Coinbase (todo o saldo dela fica disponivel).",
+    )
 
     confirm: bool = Field(
         default=False,
@@ -361,14 +373,29 @@ class RiskConfigIn(BaseModel):
     )
 
 
+class CapitalExchangeOut(MoneyModel):
+    """O portao de capital de UMA conta (CRYP-118)."""
+
+    exchange: str
+    total_value: Decimal
+    authorized_capital: Decimal | None
+    unauthorized_value: Decimal
+    gate_active: bool
+
+
 class CapitalStatusOut(MoneyModel):
-    """Quanto capital esta autorizado, e quanto esta parado esperando aval."""
+    """Quanto capital esta autorizado, e quanto esta parado esperando aval.
+
+    Com mais de uma exchange operando, `authorized_capital` e a SOMA dos tetos (ou
+    `None` se alguma conta esta sem portao) e `por_exchange` traz cada conta.
+    """
 
     total_value: Decimal
     authorized_capital: Decimal | None
     unauthorized_value: Decimal
     gate_active: bool
     quote_currency: str
+    por_exchange: list[CapitalExchangeOut] = Field(default_factory=list)
 
 
 class CapitalAuthorizationIn(BaseModel):
@@ -436,6 +463,7 @@ class TradingConfigOut(MoneyModel):
     discovery_exclude_assets: list[str]
     discovery_refresh_hours: int
     paper_initial_balance: Decimal
+    paper_initial_balance_coinbase: Decimal
     paper_fee_pct: Decimal
     paper_slippage_pct: Decimal
 
@@ -470,6 +498,7 @@ class TradingConfigIn(BaseModel):
     discovery_exclude_assets: list[str] | None = None
     discovery_refresh_hours: int | None = Field(default=None, ge=1)
     paper_initial_balance: Decimal | None = Field(default=None, gt=0)
+    paper_initial_balance_coinbase: Decimal | None = Field(default=None, gt=0)
     paper_fee_pct: Decimal | None = Field(default=None, ge=0, lt=1)
     paper_slippage_pct: Decimal | None = Field(default=None, ge=0, lt=1)
 
@@ -504,9 +533,31 @@ class AlertDeliveryOut(BaseModel):
     model_config = ConfigDict(extra="allow")
 
 
+class ExchangeOut(BaseModel):
+    """Uma exchange que o sistema conhece, e como ela esta (CRYP-118)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    nome: str
+    referencia: bool = False
+    operando: bool = True
+    """False = fora da execucao por configuracao (sem chave, modo); ver `motivo_fora`."""
+
+    no_ar: bool = False
+    motivo_fora: str | None = None
+    taxa: str | None = None
+    origem_da_taxa: str | None = None
+    pares_listados: int | None = None
+    pares_ausentes: list[str] = Field(default_factory=list)
+    ultima_leitura: datetime | None = None
+
+
 class HealthOut(BaseModel):
     mode: str
     exchange: str
+    exchanges: list[ExchangeOut] = Field(default_factory=list)
+    """As exchanges de execucao e as que estao de fora, com o motivo (CRYP-118)."""
+
     symbols: list[str]
     symbols_source: str = "configurado"
     """`configurado` (SYMBOLS no .env) ou `descoberta` (varredura de mercado)."""

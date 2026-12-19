@@ -151,7 +151,15 @@ const SIMULACAO: Campo[] = [
   {
     key: 'paper_initial_balance',
     label: 'Saldo inicial simulado',
-    help: 'Carteira fictícia usada em dry_run e no backtest. Não afeta a conta real.',
+    help: 'Carteira fictícia da Binance, usada em dry_run e no backtest. Não afeta a conta real.',
+    kind: 'money',
+  },
+  {
+    key: 'paper_initial_balance_coinbase',
+    label: 'Saldo inicial simulado na Coinbase',
+    help:
+      'Carteira fictícia da Coinbase no dry_run: cada exchange tem a sua (CRYP-118). Só vale ' +
+      'com a chave da Coinbase no .env. A taxa da Coinbase não é esta de baixo: vem da conta.',
     kind: 'money',
   },
   {

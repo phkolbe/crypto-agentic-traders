@@ -41,10 +41,20 @@ from .domain.enums import TradingMode
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "crypto_traders.db"
 
-#: Exchanges suportadas nesta fase. A Coinbase esta na fase 5 do roadmap: o
-#: adapter ccxt ja e generico, entao adiciona-la e reintroduzir a credencial e o
-#: nome aqui -- nao ha codigo de agente a mudar.
-SUPPORTED_EXCHANGES = frozenset({"binance"})
+#: Exchanges com que o sistema fala (CRYP-118, D44). A Binance e a de referencia:
+#: os candles que as estrategias e o Radar leem sao dela. A Coinbase entra so na
+#: EXECUCAO -- a compra vai para onde estiver melhor na hora --, e nesta entrega so
+#: em `dry_run` (a Advanced Trade nao tem sandbox utilizavel pelo ccxt).
+SUPPORTED_EXCHANGES = frozenset({"binance", "coinbase"})
+
+#: Exchanges que podem ser a de referencia (`EXCHANGE` no `.env`). So a Binance:
+#: trocar a serie de referencia muda o que as estrategias leem e quebra a paridade
+#: com o backtest, e isso nao foi decidido.
+EXCHANGES_DE_REFERENCIA = frozenset({"binance"})
+
+#: Exchanges que entram na execucao alem da de referencia, na ordem de desempate do
+#: roteador (empate de custo fica com a primeira da lista, a de referencia).
+EXCHANGES_ADICIONAIS = ("coinbase",)
 
 #: Chaves de negocio que ANTES moravam no `.env` e hoje moram no banco.
 #:
@@ -71,6 +81,7 @@ RETIRED_ENV_KEYS = frozenset(
         "DISCOVERY_REFRESH_HOURS",
         # Paper trading
         "PAPER_INITIAL_BALANCE",
+        "PAPER_INITIAL_BALANCE_COINBASE",
         "PAPER_FEE_PCT",
         "PAPER_SLIPPAGE_PCT",
         # Radar (nunca morou no .env; nasceu no banco, e la fica)
@@ -92,6 +103,7 @@ RETIRED_ENV_KEYS = frozenset(
         "RISK_COOLDOWN_SECONDS",
         "RISK_MVRV_MAX_PERCENTILE",
         "RISK_AUTHORIZED_CAPITAL",
+        "RISK_AUTHORIZED_CAPITAL_COINBASE",
     }
 )
 
@@ -147,7 +159,8 @@ class ExchangeCredentials(BaseModel):
     api_key: SecretStr | None = None
     api_secret: SecretStr | None = None
     passphrase: SecretStr | None = None
-    """Usado por algumas APIs da Coinbase; ignorado pela Binance."""
+    """Usado pelas APIs antigas da Coinbase (Pro/Exchange); a Advanced Trade (CDP) nao
+    usa, e a Binance ignora."""
 
     @field_validator("api_key", "api_secret", "passphrase", mode="before")
     @classmethod
@@ -238,14 +251,27 @@ class RiskSettings(BaseModel):
         default=None,
         ge=0,
         description=(
-            "Teto de capital que o sistema pode POR PARA TRABALHAR, na moeda de "
-            "cotacao. Saldo acima disto e ignorado no dimensionamento e gera "
-            "notificacao pedindo autorizacao. NULO desliga o portao: todo o "
-            "patrimonio fica disponivel. "
+            "Teto de capital que o sistema pode POR PARA TRABALHAR na conta da "
+            "BINANCE (a exchange de referencia), na moeda de cotacao. Saldo acima "
+            "disto e ignorado no dimensionamento e gera notificacao pedindo "
+            "autorizacao. NULO desliga o portao: todo o patrimonio da conta fica "
+            "disponivel. "
             "Existe porque um deposito nao e uma ordem: dinheiro que entra na "
             "conta por qualquer motivo -- venda de outro ativo, transferencia, "
             "reserva para outra finalidade -- nao deveria virar exposicao sem "
-            "alguem dizer que sim."
+            "alguem dizer que sim. Com a Coinbase operando (CRYP-118) cada conta "
+            "tem o seu teto, porque o dinheiro esta separado nas duas; o "
+            "dimensionamento e o risco somam os dois."
+        ),
+    )
+    authorized_capital_coinbase: Decimal | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "Teto de capital na conta da COINBASE, como `authorized_capital` e na "
+            "Binance (D44: um capital por exchange). Sem valor gravado, comeca igual "
+            "ao da Binance (decisao do Paulo, 19/12/2026). Sem chave da Coinbase no "
+            "`.env` ele nao tem efeito: a Coinbase nao opera."
         ),
     )
     mvrv_max_percentile: float = Field(
@@ -265,6 +291,25 @@ class RiskSettings(BaseModel):
     @classmethod
     def _split_csv(cls, value: object) -> object:
         return _split_csv_value(value, upper=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coinbase_comeca_igual(cls, data: object) -> object:
+        """Configuracao gravada antes do CRYP-118 nao tem o capital da Coinbase.
+
+        Ele nasce igual ao da Binance (escolha do Paulo, 19/12/2026), e a primeira
+        gravacao seguinte o torna explicito no banco. So quando a chave esta
+        AUSENTE: `None` enviado de proposito e "portao desligado".
+        """
+        if isinstance(data, dict) and "authorized_capital_coinbase" not in data:
+            return {**data, "authorized_capital_coinbase": data.get("authorized_capital")}
+        return data
+
+    def capital_autorizado(self, exchange: str) -> Decimal | None:
+        """O teto de capital da conta nesta exchange (`None` = portao desligado)."""
+        if exchange.lower() == "coinbase":
+            return self.authorized_capital_coinbase
+        return self.authorized_capital
 
     @model_validator(mode="after")
     def _check_coherence(self) -> RiskSettings:
@@ -371,13 +416,48 @@ class TradingSettings(BaseModel):
 
     # --- Paper trading (usado em dry_run e no backtest) -------------------
     paper_initial_balance: Decimal = Field(default=Decimal("1000"), gt=0)
-    paper_fee_pct: Decimal = Field(default=Decimal("0.001"), ge=0, lt=1)
+    paper_initial_balance_coinbase: Decimal = Field(
+        default=Decimal("1000"),
+        gt=0,
+        description=(
+            "Saldo inicial do broker de papel da Coinbase no dry_run (CRYP-118): cada "
+            "exchange tem a sua carteira simulada. Sem valor gravado, comeca igual ao "
+            "da Binance (`paper_initial_balance`)."
+        ),
+    )
+    paper_fee_pct: Decimal = Field(
+        default=Decimal("0.001"),
+        ge=0,
+        lt=1,
+        description=(
+            "Taxa do papel da Binance (e do backtest). A da Coinbase vem da conta "
+            "(`fetch_trading_fees`), com reserva documentada em `exchanges.mesa`."
+        ),
+    )
     paper_slippage_pct: Decimal = Field(default=Decimal("0.0005"), ge=0, lt=1)
 
     @field_validator("symbols", "strategies", "discovery_exclude_assets", mode="before")
     @classmethod
     def _split_csv(cls, value: object) -> object:
         return _split_csv_value(value)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _papel_da_coinbase_comeca_igual(cls, data: object) -> object:
+        """Configuracao anterior ao CRYP-118: o papel da Coinbase nasce igual ao da Binance."""
+        if (
+            isinstance(data, dict)
+            and "paper_initial_balance_coinbase" not in data
+            and data.get("paper_initial_balance") is not None
+        ):
+            return {**data, "paper_initial_balance_coinbase": data["paper_initial_balance"]}
+        return data
+
+    def saldo_de_papel(self, exchange: str) -> Decimal:
+        """Saldo inicial do broker de papel desta exchange no dry_run."""
+        if exchange.lower() == "coinbase":
+            return self.paper_initial_balance_coinbase
+        return self.paper_initial_balance
 
     @field_validator("quote_currency", mode="before")
     @classmethod
@@ -527,6 +607,9 @@ class Settings(BaseSettings):
     # para uma exchange sem chave configurada e erro de instalacao, nao decisao
     # de negocio. A moeda de cotacao, ao contrario, esta em `trading`.
     exchange: str = "binance"
+    """A exchange de REFERENCIA: dela vem os candles das estrategias e do Radar, e
+    ela executa sempre. A Coinbase entra na execucao ao lado dela quando tem chave
+    (`COINBASE__API_KEY`), ver `exchanges_de_execucao`."""
 
     # --- Notificacoes -----------------------------------------------------
     # SEGREDOS e endpoints dos canais moram aqui. Liga/desliga e destinatarios
@@ -551,6 +634,12 @@ class Settings(BaseSettings):
     """
 
     binance: ExchangeCredentials = Field(default_factory=ExchangeCredentials)
+    coinbase: ExchangeCredentials = Field(default_factory=ExchangeCredentials)
+    """Chave da Coinbase Advanced Trade (`COINBASE__API_KEY` = nome da chave CDP,
+    `organizations/.../apiKeys/...`; `COINBASE__API_SECRET` = a chave privada PEM, em
+    aspas duplas com `\\n` no lugar das quebras de linha). So leitura basta nesta
+    entrega: preco e filtros sao publicos, a chave serve para ler a taxa da conta.
+    Sem ela a Coinbase nao opera e a tela Status diz isso (CRYP-118)."""
     binance_testnet: ExchangeCredentials = Field(default_factory=ExchangeCredentials)
     """Chave da Binance Spot Testnet (`BINANCE_TESTNET__API_KEY`). Separada da real
     de proposito: a chave de dinheiro real nunca viaja para a testnet, e a da
@@ -633,12 +722,47 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _check_exchange_supported(self) -> Settings:
-        if self.exchange.lower() not in SUPPORTED_EXCHANGES:
+        if self.exchange.lower() not in EXCHANGES_DE_REFERENCIA:
             raise ValueError(
-                f"EXCHANGE='{self.exchange}' nao e suportada nesta fase. "
-                f"Disponiveis: {', '.join(sorted(SUPPORTED_EXCHANGES))}."
+                f"EXCHANGE='{self.exchange}' nao e suportada como exchange de referencia. "
+                f"Disponiveis: {', '.join(sorted(EXCHANGES_DE_REFERENCIA))}. A Coinbase "
+                "entra na execucao ao lado dela, com COINBASE__API_KEY (D44)."
             )
         return self
+
+    @property
+    def exchanges_de_execucao(self) -> tuple[str, ...]:
+        """As exchanges que recebem ordem neste processo, a de referencia primeiro.
+
+        A Coinbase entra so com chave e so em `dry_run`: nesta entrega ela e
+        validada com dados reais e broker de papel, sem ordem real (D44). Em
+        `testnet` ela nao tem rede de teste, e em `live` ligar dinheiro real nela e
+        o caminho do CRYP-106 a 112.
+        """
+        exchanges = [self.exchange.lower()]
+        for nome in EXCHANGES_ADICIONAIS:
+            if nome != exchanges[0] and self.motivo_fora_da_execucao(nome) is None:
+                exchanges.append(nome)
+        return tuple(exchanges)
+
+    def motivo_fora_da_execucao(self, exchange: str) -> str | None:
+        """Por que uma exchange adicional NAO opera agora (`None` = opera)."""
+        nome = exchange.lower()
+        if nome == self.exchange.lower():
+            return None
+        if nome == "coinbase":
+            if not self.coinbase.configured:
+                return (
+                    "sem chave no .env (COINBASE__API_KEY e COINBASE__API_SECRET): "
+                    "segue so a Binance"
+                )
+            if self.trading_mode is not TradingMode.DRY_RUN:
+                return (
+                    f"so opera em dry_run nesta entrega (modo atual {self.trading_mode}); "
+                    "ordem real na Coinbase e o caminho do CRYP-106 a 112"
+                )
+            return None
+        return f"exchange '{exchange}' nao suportada"
 
     @property
     def is_live(self) -> bool:
@@ -658,8 +782,12 @@ class Settings(BaseSettings):
         """
         if testnet is None:
             testnet = self.trading_mode is TradingMode.TESTNET
+        # A Coinbase nao tem rede de teste: na testnet ela fica sem credencial, e o
+        # caminho seguro (nao operar) vale sozinho.
         tabela = (
-            {"binance": self.binance_testnet} if testnet else {"binance": self.binance}
+            {"binance": self.binance_testnet}
+            if testnet
+            else {"binance": self.binance, "coinbase": self.coinbase}
         )
         return tabela.get(exchange.lower(), ExchangeCredentials())
 

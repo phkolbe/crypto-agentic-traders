@@ -109,9 +109,20 @@ const FIELDS: {
     key: 'authorized_capital',
     label: 'Capital autorizado a operar',
     help:
-      'Teto de dinheiro que o sistema pode pôr para trabalhar. Saldo acima disto fica ' +
-      'parado e gera aviso pedindo autorização — um depósito não é uma ordem. DEIXE ' +
-      'VAZIO para liberar todo o patrimônio, inclusive depósitos futuros, sem novo aval.',
+      'Teto de dinheiro que o sistema pode pôr para trabalhar na conta da Binance. Saldo ' +
+      'acima disto fica parado e gera aviso pedindo autorização — um depósito não é uma ' +
+      'ordem. DEIXE VAZIO para liberar todo o patrimônio da conta, inclusive depósitos ' +
+      'futuros, sem novo aval.',
+    kind: 'money',
+    nullable: true,
+  },
+  {
+    key: 'authorized_capital_coinbase',
+    label: 'Capital autorizado na Coinbase',
+    help:
+      'O mesmo teto, na conta da Coinbase: cada exchange tem o seu, porque o dinheiro está ' +
+      'separado nas duas (CRYP-118). Tamanho de ordem, exposição e circuit breaker olham a ' +
+      'soma. Sem chave da Coinbase no .env este valor não tem efeito: a Coinbase não opera.',
     kind: 'money',
     nullable: true,
   },

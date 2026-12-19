@@ -14,6 +14,7 @@ import {
   money,
   parDoEvento,
   percent,
+  exchangesDaPosicao,
   posicoesAbertas,
   price,
   quantity,
@@ -358,9 +359,13 @@ export default function Dashboard({ feed }: { feed: ItemDoFeed[] }) {
                     // `toNumber` so decide a COR; o valor exibido continua vindo
                     // da string original, sem passar por float.
                     const pnl = toNumber(position.unrealized_pnl)
+                    const onde = exchangesDaPosicao(position)
                     return (
                       <tr key={position.asset}>
-                        <td><strong>{position.asset}</strong></td>
+                        <td>
+                          <strong>{position.asset}</strong>
+                          {onde && <div className="hint">{onde}</div>}
+                        </td>
                         <td className="right">{quantity(position.quantity)}</td>
                         {/* `price`, nao `money`: com 2 casas, PEPE a 0,0000095
                             aparecia como "Preço médio 0,00 · Atual 0,00". */}

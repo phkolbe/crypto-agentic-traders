@@ -940,6 +940,10 @@ class TestSoOQueORiskManagerAprovou:
             "backtest/engine.py",
             "backtest/portfolio.py",
             "ensaio_testnet.py",
+            # A mesa de exchanges (CRYP-118) E o broker que o Execution Agent chama:
+            # ela so repassa a ordem ja recebida para a conta da exchange dela, sem
+            # decidir nada. Nao e caminho novo ate a exchange.
+            "exchanges/mesa.py",
         ], f"novo chamador de place_order fora do Execution Agent: {chamadores}"
 
 

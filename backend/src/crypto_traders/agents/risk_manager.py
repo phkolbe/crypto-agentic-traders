@@ -27,6 +27,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import Any
 
 from ..bus import EventBus, Topics
 from ..config import RiskSettings, Settings
@@ -50,6 +51,7 @@ from ..domain.enums import (
 from ..domain.models import OrderRequest, PortfolioSnapshot, Position, RiskAssessment, Signal
 from ..exchanges.filters import MarketFilter
 from ..onchain import OnChainProvider
+from ..risk.roteamento import ContaDeExchange
 from ..risk.rules import PortfolioState, RiskEngine
 from .base import BaseAgent
 
@@ -92,6 +94,8 @@ class _SaidaEmVoo:
     quantity: Decimal
     emitted_at: datetime
     reason: str
+    exchange: str = ""
+    """Onde a venda saiu (CRYP-118). Vazio = a exchange de referencia."""
 
 
 @dataclass(frozen=True)
@@ -111,6 +115,8 @@ class _Reserva:
     price: Decimal
     emitted_at: datetime
     venda: bool = False
+    exchange: str = ""
+    """Conta que paga a compra ou de onde sai a venda (CRYP-118). Vazio = referencia."""
 
 
 #: Desfechos em que a ordem terminou. Com algo preenchido, o dinheiro saiu e a
@@ -232,6 +238,15 @@ class RiskManagerAgent(BaseAgent):
 
         self._filtro_de_mercado: Callable[[str], MarketFilter | None] | None = None
         """De onde ler o passo e o minimo do par (o broker), para reconhecer poeira."""
+
+        self._mesa: Any = None
+        """A mesa de exchanges (CRYP-118). Com mais de uma exchange, o estado da
+        avaliacao ganha uma conta por exchange e a ordem sai na exchange escolhida
+        (compra) ou onde o ativo esta (venda). `None`, ou uma exchange so, e o
+        comportamento de antes."""
+
+        self._capital_alertado_por_exchange: set[str] = set()
+        """Exchanges com saldo nao autorizado ja avisado (uma vez por transicao)."""
 
         self._abaixo_do_minimo_ao_desistir: set[str] = set()
         """Ativos abandonados que valiam menos que o minimo da exchange na desistencia.
@@ -532,7 +547,12 @@ class RiskManagerAgent(BaseAgent):
         Portfolio Agent rodando a cada 60s, avisar sempre seriam 1.440 mensagens
         por dia sobre o mesmo saldo, e um alerta que chega todo minuto deixa de
         ser lido.
+
+        Com mais de uma exchange (CRYP-118) o portao e por conta: cada uma tem o
+        seu teto, e o aviso diz de qual conta e o saldo parado.
         """
+        if self._varias_exchanges:
+            return await self._conferir_capital_por_exchange(snapshot)
         autorizado = self._limits.authorized_capital
         if autorizado is None:
             return Decimal(0)
@@ -570,6 +590,53 @@ class RiskManagerAgent(BaseAgent):
 
         return nao_autorizado
 
+    def totais_por_exchange(self, snapshot: PortfolioSnapshot | None = None) -> dict[str, Decimal]:
+        """Patrimonio de cada conta no retrato (so com mais de uma exchange)."""
+        snapshot = snapshot or self._snapshot
+        if snapshot is None or not self._varias_exchanges:
+            return {}
+        return {conta.nome: conta.total for conta in self._contas(snapshot)}
+
+    async def _conferir_capital_por_exchange(self, snapshot: PortfolioSnapshot) -> Decimal:
+        moeda = self._settings.trading.quote_currency
+        parado_total = Decimal(0)
+        for nome, total in self.totais_por_exchange(snapshot).items():
+            autorizado = self._limits.capital_autorizado(nome)
+            if autorizado is None:
+                self._capital_alertado_por_exchange.discard(nome)
+                continue
+            parado = max(Decimal(0), total - autorizado)
+            parado_total += parado
+            if parado < self._limits.min_order_notional:
+                self._capital_alertado_por_exchange.discard(nome)
+                continue
+            if nome in self._capital_alertado_por_exchange:
+                continue
+            self._capital_alertado_por_exchange.add(nome)
+            self.log.warning(
+                "risk.unauthorized_capital",
+                exchange=nome,
+                patrimonio=str(total),
+                autorizado=str(autorizado),
+                parado=str(parado),
+            )
+            await self.bus.publish(
+                Topics.ALERTS,
+                {
+                    "type": "unauthorized_capital",
+                    "title": (
+                        f"{parado:.2f} {moeda} disponiveis e nao autorizados na "
+                        f"{nome.capitalize()}"
+                    ),
+                    "detail": (
+                        f"A conta da {nome.capitalize()} tem {total:.2f} {moeda} e o "
+                        f"capital autorizado nela e {autorizado:.2f} {moeda}. O sistema "
+                        "NAO vai usar a diferenca ate voce autorizar, em Risco."
+                    ),
+                },
+            )
+        return parado_total
+
     async def authorize_all_capital(self, actor: str = "user") -> RiskSettings:
         """Autoriza o patrimonio inteiro a operar, no valor apurado agora.
 
@@ -581,6 +648,16 @@ class RiskManagerAgent(BaseAgent):
             raise ValueError(
                 "portfolio ainda nao apurado; aguarde o primeiro snapshot para autorizar"
             )
+        totais = self.totais_por_exchange()
+        if totais:
+            # Uma conta por exchange: cada uma autoriza o proprio saldo de hoje.
+            mudancas = {
+                ("authorized_capital_coinbase" if nome == "coinbase" else "authorized_capital"): (
+                    str(total)
+                )
+                for nome, total in totais.items()
+            }
+            return await self.update_limits(mudancas, actor=actor)
         return await self.update_limits(
             {"authorized_capital": str(self._snapshot.total_value)}, actor=actor
         )
@@ -661,7 +738,20 @@ class RiskManagerAgent(BaseAgent):
                 # airdrop, sem nenhuma compra correspondente.
                 sem_base.add(position.asset)
                 continue
-            if mercado is not None:
+            # Onde a posicao esta (CRYP-118): a venda sai la, e o preco que decide
+            # stop e alvo e o DE LA -- e o preco que a venda vai pegar. Posicao
+            # dividida (deposito externo, sobra) sai pela exchange de maior saldo;
+            # o resto e outra posicao no retrato seguinte, depois desta saida.
+            exchange = self._exchange_da_posicao(position)
+            quantidade_aqui = (
+                position.por_exchange.get(exchange, position.quantity)
+                if position.por_exchange
+                else position.quantity
+            )
+            mercado_aqui = mercado
+            if self._varias_exchanges and exchange != self._referencia:
+                mercado_aqui = self._mesa.precos_frescos(exchange)
+            if mercado_aqui is not None:
                 # So o preco corrente recente decide stop e alvo. Ativo sem ele
                 # fica sem avaliacao neste snapshot; comparar com o fechamento do
                 # candle venderia por engano. Mas nao em silencio: o Market Data
@@ -669,7 +759,7 @@ class RiskManagerAgent(BaseAgent):
                 # cujo par saiu da lista (revarredura, edicao de SYMBOLS) ficava
                 # sem stop e sem aviso -- o contrario do que o SEGURANCA §12
                 # promete ("sem avaliacao e com alerta").
-                corrente = mercado.get(position.asset)
+                corrente = mercado_aqui.get(position.asset)
                 if corrente is None:
                     sem_preco.add(position.asset)
                     continue
@@ -707,11 +797,12 @@ class RiskManagerAgent(BaseAgent):
                     f"saida de protecao ({motivo}): preco {position.current_price} "
                     f"contra nivel {nivel} (medio {position.average_price})"
                 ],
-                approved_quantity=position.quantity,
-                approved_notional=position.quantity * position.current_price,
+                approved_quantity=quantidade_aqui,
+                approved_notional=quantidade_aqui * position.current_price,
                 snapshot={
                     "symbol": symbol,
                     "origem": "protecao",
+                    "exchange": exchange,
                     "motivo": motivo,
                     "nivel": str(nivel),
                     "average_price": str(position.average_price),
@@ -726,12 +817,12 @@ class RiskManagerAgent(BaseAgent):
                 client_order_id=_client_order_id(),
                 signal_id=None,
                 risk_event_id=avaliacao.id,
-                exchange=ExchangeName(self._settings.exchange),
+                exchange=ExchangeName(exchange),
                 symbol=symbol,
                 side=Side.SELL,
                 order_type=OrderType.MARKET,
-                quantity=position.quantity,
-                notional=position.quantity * position.current_price,
+                quantity=quantidade_aqui,
+                notional=quantidade_aqui * position.current_price,
                 strategy="protecao",
             )
 
@@ -753,14 +844,16 @@ class RiskManagerAgent(BaseAgent):
             self._exiting.add(position.asset)
             self._exits_in_flight[position.asset] = _SaidaEmVoo(
                 client_order_id=request.client_order_id,
-                quantity=position.quantity,
+                quantity=quantidade_aqui,
                 emitted_at=_aware(snapshot.timestamp),
                 reason=motivo,
+                exchange=exchange if self._varias_exchanges else "",
             )
             self.log.warning(
                 "risk.protective_exit",
                 motivo=motivo,
                 symbol=symbol,
+                exchange=exchange,
                 preco=str(position.current_price),
                 nivel=str(nivel),
                 medio=str(position.average_price),
@@ -774,8 +867,9 @@ class RiskManagerAgent(BaseAgent):
                     f"acionado em {symbol}",
                     "detail": (
                         f"preco {position.current_price} contra nivel {nivel} "
-                        f"(medio {position.average_price}). Fechamento EMITIDO -- "
-                        "a confirmacao e a ordem preenchida."
+                        f"(medio {position.average_price}). Fechamento EMITIDO"
+                        + (f" na {exchange}" if self._varias_exchanges else "")
+                        + " -- a confirmacao e a ordem preenchida."
                     ),
                 },
             )
@@ -1221,6 +1315,76 @@ class RiskManagerAgent(BaseAgent):
     def definir_filtros_de_mercado(self, fonte: Callable[[str], MarketFilter | None]) -> None:
         self._filtro_de_mercado = fonte
 
+    def definir_mesa(self, mesa: Any) -> None:
+        """Liga a mesa de exchanges (`exchanges.mesa.MesaDeExchanges`)."""
+        self._mesa = mesa
+
+    @property
+    def _varias_exchanges(self) -> bool:
+        return self._mesa is not None and bool(getattr(self._mesa, "varias", False))
+
+    @property
+    def _referencia(self) -> str:
+        return self._settings.exchange.lower()
+
+    def _exchange_da_posicao(self, position: Position) -> str:
+        """Onde esta a posicao: a exchange com mais quantidade (vazio = referencia)."""
+        if not position.por_exchange:
+            return self._referencia
+        return max(position.por_exchange.items(), key=lambda item: item[1])[0]
+
+    def _filtro_em(self, exchange: str, symbol: str) -> MarketFilter | None:
+        filtro_em = getattr(self._mesa, "market_filter_em", None)
+        if self._varias_exchanges and callable(filtro_em):
+            return filtro_em(exchange, symbol)
+        if self._filtro_de_mercado is None:
+            return None
+        return self._filtro_de_mercado(symbol)
+
+    def _contas(self, snapshot: PortfolioSnapshot) -> list[ContaDeExchange]:
+        """Uma conta por exchange de execucao, a partir do retrato e da mesa.
+
+        So com mais de uma exchange. O retrato traz a soma por ativo e a divisao em
+        `por_exchange`; posicao sem divisao e da exchange de referencia (o retrato
+        de antes do CRYP-118, e o de uma exchange so).
+        """
+        if not self._varias_exchanges:
+            return []
+        quote = self._settings.trading.quote_currency
+        contas: list[ContaDeExchange] = []
+        for dados in self._mesa.dados_de_roteamento():
+            nome = dados["nome"]
+            caixa = Decimal(0)
+            posicoes: dict[str, Decimal] = {}
+            total = Decimal(0)
+            for position in snapshot.positions:
+                partes = position.por_exchange or {self._referencia: position.quantity}
+                quantidade = partes.get(nome, Decimal(0))
+                if quantidade <= 0:
+                    continue
+                if position.asset == quote:
+                    caixa += quantidade
+                    total += quantidade
+                    continue
+                posicoes[position.asset] = quantidade
+                if position.current_price is not None:
+                    total += quantidade * position.current_price
+            contas.append(
+                ContaDeExchange(
+                    nome=nome,
+                    total=total,
+                    caixa=caixa,
+                    autorizado=self._limits.capital_autorizado(nome),
+                    posicoes=posicoes,
+                    precos=dict(dados["precos"]),
+                    taxa=Decimal(str(dados["taxa"])),
+                    filtros=dados["filtros"],
+                    no_ar=bool(dados["no_ar"]),
+                    motivo_fora=dados["motivo_fora"],
+                )
+            )
+        return contas
+
     def _e_poeira_invendavel(self, position: Position) -> bool:
         """Sobra que a exchange recusaria vender: sem stop, sem tentativas, sem alerta.
 
@@ -1237,10 +1401,12 @@ class RiskManagerAgent(BaseAgent):
         posicao sem protecao: o operador precisa saber dela. Sem filtro conhecido
         (testes, broker sem catalogo) nada muda.
         """
-        if self._filtro_de_mercado is None or position.current_price is None:
+        if position.current_price is None:
+            return False
+        if self._filtro_de_mercado is None and not self._varias_exchanges:
             return False
         quote = self._settings.trading.quote_currency
-        market = self._filtro_de_mercado(f"{position.asset}/{quote}")
+        market = self._filtro_em(self._exchange_da_posicao(position), f"{position.asset}/{quote}")
         if market is None:
             return False
         vendavel = market.truncate(position.quantity)
@@ -1334,10 +1500,23 @@ class RiskManagerAgent(BaseAgent):
         # valeria zero e nao contaria nem na exposicao nem nas vagas.
         cash = snapshot.cash_value
         em_voo: dict[str, Decimal] = {}
+        contas = {conta.nome: conta for conta in self._contas(snapshot)}
         for reserva in self._reservas.values():
             # Compra ou venda, a quantidade fica "em voo": nao pode ser vendida
             # (de novo, ou antes de existir na conta) ate o retrato mostra-la.
             em_voo[reserva.asset] = em_voo.get(reserva.asset, Decimal(0)) + reserva.quantity
+            conta = contas.get(reserva.exchange or self._referencia)
+            if conta is not None:
+                # A mesma reserva, na conta que ela usa: o caixa que a compra
+                # gastou e o DESTA exchange, e a venda em voo e daqui.
+                conta.em_voo[reserva.asset] = (
+                    conta.em_voo.get(reserva.asset, Decimal(0)) + reserva.quantity
+                )
+                if not reserva.venda:
+                    conta.caixa -= reserva.notional
+                    conta.posicoes[reserva.asset] = (
+                        conta.posicoes.get(reserva.asset, Decimal(0)) + reserva.quantity
+                    )
             if not reserva.venda:
                 cash -= reserva.notional
                 positions[reserva.asset] = (
@@ -1353,6 +1532,9 @@ class RiskManagerAgent(BaseAgent):
             # abandonado nao conta -- nada esta em voo, so a trava ficou armada.
             if asset not in self._exit_abandoned:
                 em_voo[asset] = em_voo.get(asset, Decimal(0)) + voo.quantity
+                conta = contas.get(voo.exchange or self._referencia)
+                if conta is not None:
+                    conta.em_voo[asset] = conta.em_voo.get(asset, Decimal(0)) + voo.quantity
 
         # Leitura de regime. Falha ou ausencia => None => filtro nao se aplica.
         mvrv_percentile = None
@@ -1375,6 +1557,7 @@ class RiskManagerAgent(BaseAgent):
             circuit_breaker_reason=self._circuit_breaker_reason,
             mvrv_percentile=mvrv_percentile,
             em_voo=em_voo,
+            contas=list(contas.values()),
         )
 
     async def _conciliar_reservas(self, orders: OrderRepository) -> None:
@@ -1464,46 +1647,72 @@ class RiskManagerAgent(BaseAgent):
                 )
             return
 
-        request = OrderRequest(
-            client_order_id=_client_order_id(),
-            signal_id=signal.id,
-            risk_event_id=assessment.id,
-            exchange=signal.exchange,
-            symbol=signal.symbol,
-            side=Side.BUY if abertura else Side.SELL,
-            order_type=OrderType.MARKET,
-            quantity=quantidade,
-            notional=assessment.approved_notional or Decimal(0),
-            stop_loss=assessment.stop_loss,
-            take_profit=assessment.take_profit,
-            strategy=signal.strategy,
-        )
-        self.log.info(
-            "risk.approved",
-            symbol=request.symbol,
-            side=str(request.side),
-            quantity=str(request.quantity),
-            notional=str(request.notional),
-            stop_loss=str(request.stop_loss) if request.stop_loss else None,
-        )
-        # Reservada ANTES de publicar: o proximo sinal pode ser avaliado enquanto
-        # o Execution ainda nem gravou a ordem. A compra reserva caixa e vaga; a
-        # venda reserva so a quantidade (nao credita caixa nem libera vaga ate o
-        # retrato mostrar o dinheiro -- o lado conservador: atrasa uma abertura,
-        # nunca a financia com uma venda que pode ser recusada). Sem a reserva da
-        # venda, dois FLAT do mesmo ativo antes do retrato seguinte eram duas
-        # vendas do mesmo saldo.
-        self._reservas[request.client_order_id] = _Reserva(
-            client_order_id=request.client_order_id,
-            symbol=request.symbol,
-            asset=request.symbol.partition("/")[0],
-            quantity=request.quantity,
-            notional=request.notional,
-            price=signal.reference_price,
-            emitted_at=datetime.now(UTC),
-            venda=not abertura,
-        )
-        await self.bus.publish(Topics.ORDER_REQUESTS, request)
+        notional_total = assessment.approved_notional or Decimal(0)
+        # Para onde vai cada parte (CRYP-118). Compra: a exchange que o roteador
+        # escolheu. Venda: uma ordem por exchange onde o ativo esta. Sem roteamento
+        # (uma exchange so), a ordem e da exchange do sinal, como sempre foi.
+        roteamento = assessment.snapshot.get("roteamento") or {}
+        vendas = assessment.snapshot.get("vendas_por_exchange") or {}
+        partes: list[tuple[ExchangeName, Decimal, Decimal]]
+        if abertura and roteamento.get("exchange"):
+            partes = [(ExchangeName(roteamento["exchange"]), quantidade, notional_total)]
+        elif not abertura and vendas:
+            preco = notional_total / quantidade
+            partes = [
+                (ExchangeName(nome), Decimal(str(q)), Decimal(str(q)) * preco)
+                for nome, q in vendas.items()
+                if Decimal(str(q)) > 0
+            ]
+        else:
+            partes = [(signal.exchange, quantidade, notional_total)]
+
+        for exchange, quantidade_parte, notional_parte in partes:
+            request = OrderRequest(
+                client_order_id=_client_order_id(),
+                signal_id=signal.id,
+                risk_event_id=assessment.id,
+                exchange=exchange,
+                symbol=signal.symbol,
+                side=Side.BUY if abertura else Side.SELL,
+                order_type=OrderType.MARKET,
+                quantity=quantidade_parte,
+                notional=notional_parte,
+                stop_loss=assessment.stop_loss,
+                take_profit=assessment.take_profit,
+                strategy=signal.strategy,
+            )
+            self.log.info(
+                "risk.approved",
+                symbol=request.symbol,
+                side=str(request.side),
+                exchange=str(request.exchange),
+                quantity=str(request.quantity),
+                notional=str(request.notional),
+                stop_loss=str(request.stop_loss) if request.stop_loss else None,
+            )
+            # Reservada ANTES de publicar: o proximo sinal pode ser avaliado
+            # enquanto o Execution ainda nem gravou a ordem. A compra reserva
+            # caixa e vaga; a venda reserva so a quantidade (nao credita caixa nem
+            # libera vaga ate o retrato mostrar o dinheiro -- o lado conservador:
+            # atrasa uma abertura, nunca a financia com uma venda que pode ser
+            # recusada). Sem a reserva da venda, dois FLAT do mesmo ativo antes do
+            # retrato seguinte eram duas vendas do mesmo saldo.
+            self._reservas[request.client_order_id] = _Reserva(
+                client_order_id=request.client_order_id,
+                symbol=request.symbol,
+                asset=request.symbol.partition("/")[0],
+                quantity=request.quantity,
+                notional=request.notional,
+                price=(
+                    request.notional / request.quantity
+                    if self._varias_exchanges
+                    else signal.reference_price
+                ),
+                emitted_at=datetime.now(UTC),
+                venda=not abertura,
+                exchange=str(request.exchange) if self._varias_exchanges else "",
+            )
+            await self.bus.publish(Topics.ORDER_REQUESTS, request)
 
     # ------------------------------------------------------------------
     # Circuit breaker

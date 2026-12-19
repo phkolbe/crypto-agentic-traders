@@ -109,6 +109,29 @@ _IP_HINT = re.compile(r"-2015|whitelist|\bip\b", re.IGNORECASE)
 #: disto o ccxt corta o `limit` sem avisar; `fetch_candles` pagina.
 _CANDLES_POR_PAGINA = 1000
 
+#: O mesmo limite por exchange. A Coinbase Advanced Trade devolve no maximo 300
+#: candles por chamada (`GET /api/v3/brokerage/market/products/{id}/candles`).
+_CANDLES_POR_PAGINA_DA_EXCHANGE = {"binance": 1000, "coinbase": 300}
+
+#: Exchanges que aceitam consultar a ordem pelo id do CLIENTE. A Binance aceita
+#: (`origClientOrderId`); no ccxt 4.5 a Coinbase so consulta pelo id da exchange, e
+#: o envio que fica sem resposta ali nao tem como ser descoberto -- vira
+#: `DesfechoDesconhecido` direto, o lado seguro (nunca reenvia).
+_CONSULTA_POR_ID_DO_CLIENTE = frozenset({"binance"})
+
+
+def _segredo_pem(segredo: str) -> str:
+    """A chave privada da Coinbase (PEM) com as quebras de linha de verdade.
+
+    O `.env` guarda uma linha por variavel: a chave vai em aspas duplas com `\\n`
+    no lugar das quebras. O python-dotenv expande isso, mas o `env_file` do
+    Docker Compose pode entregar o `\\n` literal, e ai a assinatura do JWT falha
+    com uma mensagem que nao fala de quebra de linha nenhuma.
+    """
+    if "-----BEGIN" in segredo and "\\n" in segredo:
+        return segredo.replace("\\n", "\n")
+    return segredo
+
 
 def _agora_ms() -> int:
     """Instante atual em ms (funcao propria para o teste fixar o relogio)."""
@@ -212,15 +235,21 @@ class CcxtExchange(MarketDataSource, Broker):
             # nao precisa de uma chamada a mais ao `/time`.
             config["options"]["adjustForTimeDifference"] = True
             config["apiKey"] = credentials.api_key.get_secret_value()
-            config["secret"] = credentials.api_secret.get_secret_value()
+            config["secret"] = _segredo_pem(credentials.api_secret.get_secret_value())
             if credentials.passphrase is not None:
                 config["password"] = credentials.passphrase.get_secret_value()
 
         self._client: Any = getattr(ccxt, exchange_id)(config)
         if testnet:
             # Nem toda exchange tem sandbox; falhar aqui e melhor do que
-            # descobrir em producao que "testnet" era live.
-            self._client.set_sandbox_mode(True)
+            # descobrir em producao que "testnet" era live. A Coinbase Advanced
+            # Trade e o caso concreto: o ccxt recusa (`NotSupported`).
+            try:
+                self._client.set_sandbox_mode(True)
+            except ccxt.BaseError as exc:
+                raise ExchangeError(
+                    f"{exchange_id} nao tem rede de teste utilizavel pelo ccxt: {exc}"
+                ) from exc
 
         self._authenticated = bool(credentials and credentials.configured)
 
@@ -450,6 +479,15 @@ class CcxtExchange(MarketDataSource, Broker):
         `-2013` ("Order does not exist") vira None; qualquer outra falha sobe.
         """
 
+        if self.name not in _CONSULTA_POR_ID_DO_CLIENTE:
+            # Levantar (e nao devolver None): "nao achei" e "nao sei procurar" sao
+            # coisas diferentes, e as duas terminam em `DesfechoDesconhecido` sem
+            # reenvio em `_descobrir_desfecho`.
+            raise ExchangeError(
+                f"{self.name}: a ordem nao pode ser consultada pelo clientOrderId "
+                f"({request.client_order_id}); confira no extrato da exchange"
+            )
+
         async def consultar() -> Any:
             try:
                 return await self._client.fetch_order(
@@ -481,7 +519,7 @@ class CcxtExchange(MarketDataSource, Broker):
         do backtest em 1h (2160 candles) chegavam como 1000 -- 41 dias medidos
         como se fossem 90.
         """
-        if limit <= _CANDLES_POR_PAGINA:
+        if limit <= self._candles_por_pagina:
             raw = await self._with_retry(
                 "fetch_ohlcv", self._client.fetch_ohlcv, symbol, timeframe, None, limit
             )
@@ -533,7 +571,8 @@ class CcxtExchange(MarketDataSource, Broker):
         agora = _agora_ms()
         em_formacao = agora - agora % passo_ms
         inicio = desde = em_formacao - (limit - 1) * passo_ms
-        maximo_de_paginas = limit // _CANDLES_POR_PAGINA + 3
+        por_pagina = self._candles_por_pagina
+        maximo_de_paginas = limit // por_pagina + 3
         linhas: list[Any] = []
         for _ in range(maximo_de_paginas):
             pagina = await self._with_retry(
@@ -542,7 +581,7 @@ class CcxtExchange(MarketDataSource, Broker):
                 symbol,
                 timeframe,
                 desde,
-                _CANDLES_POR_PAGINA,
+                por_pagina,
             )
             com_abertura = [
                 row
@@ -559,6 +598,39 @@ class CcxtExchange(MarketDataSource, Broker):
                 break
             desde = ultima + 1
         return linhas
+
+    @property
+    def _candles_por_pagina(self) -> int:
+        return _CANDLES_POR_PAGINA_DA_EXCHANGE.get(self.name, _CANDLES_POR_PAGINA)
+
+    async def carregar_mercados(self) -> dict[str, dict[str, Any]]:
+        """O catalogo da exchange (pares, passo do lote, minimos), lido agora."""
+        mercados = await self._with_retry("load_markets", self._client.load_markets, True)
+        return dict(mercados or {})
+
+    async def ler_taxa_taker(self, symbols: list[str]) -> Decimal | None:
+        """A taxa TAKER da conta (ordem a mercado), lida da exchange; `None` sem dado.
+
+        Exige credencial (`fetch_trading_fees` e privado). A taxa e da conta, nao do
+        par, mas a resposta vem por par: vale o maior taker entre os pares pedidos,
+        o lado conservador se algum par tiver faixa propria. Sem credencial, ou sem
+        par na resposta, devolve `None` e quem chama usa a reserva documentada.
+        """
+        if not self._authenticated:
+            return None
+        bruto = await self._with_retry("fetch_trading_fees", self._client.fetch_trading_fees)
+        takers = [
+            _dec((bruto.get(symbol) or {}).get("taker"))
+            for symbol in symbols
+            if (bruto.get(symbol) or {}).get("taker") is not None
+        ]
+        if not takers:
+            takers = [
+                _dec(item.get("taker"))
+                for item in bruto.values()
+                if isinstance(item, dict) and item.get("taker") is not None
+            ]
+        return max(takers) if takers else None
 
     async def fetch_markets_and_tickers(
         self,
@@ -609,7 +681,7 @@ class CcxtExchange(MarketDataSource, Broker):
         if not self._authenticated:
             raise ExchangeError(
                 f"{self.name}: envio de ordem sem credenciais configuradas. "
-                "Verifique BINANCE__API_KEY / COINBASE__API_KEY no .env."
+                f"Verifique {self.name.upper()}__API_KEY no .env."
             )
 
         params: dict[str, Any] = {"clientOrderId": request.client_order_id}

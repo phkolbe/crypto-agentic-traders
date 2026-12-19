@@ -41,7 +41,7 @@ class Sondas:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.chamadas: dict[str, int] = {}
         self.falhas: dict[str, Exception] = {}
-        for nome in ("banco", "binance", "tls", "smtp", "whatsapp", "redis"):
+        for nome in ("banco", "binance", "coinbase", "tls", "smtp", "whatsapp", "redis"):
             monkeypatch.setattr(st, f"sondar_{nome}", self._sonda(nome))
 
     def _sonda(self, nome: str):
@@ -266,6 +266,68 @@ async def test_tudo_bem_e_operacional(api):
     assert deps["whatsapp"]["estado"] == "nao_configurado"
     assert corpo["notas"], "as notas da versao saem do CHANGELOG.md"
     assert corpo["disponibilidade_configurada"] is False
+
+
+async def test_sem_chave_da_coinbase_a_tela_diz_que_segue_so_a_binance(api):
+    """CRYP-118: sem chave nao e falha. A Coinbase aparece, sem pintar de vermelho."""
+    corpo = (await api.http.get("/api/status")).json()
+    deps = {d["nome"]: d for d in corpo["dependencias"]}
+    assert deps["coinbase"]["estado"] == "nao_configurado"
+    assert "segue so a Binance" in deps["coinbase"]["detalhe"]
+    assert "coinbase" not in api.sondas.chamadas
+    assert corpo["estado"] == "operacional"
+
+
+class MesaFalsa:
+    def __init__(self, **coinbase: Any) -> None:
+        self.coinbase = {
+            "nome": "coinbase",
+            "referencia": False,
+            "no_ar": True,
+            "motivo_fora": None,
+            "taxa": "0.006",
+            "origem_da_taxa": "conta",
+            "pares_listados": 16,
+            "pares_ausentes": [],
+            **coinbase,
+        }
+
+    def estado(self) -> list[dict[str, Any]]:
+        return [{"nome": "binance", "referencia": True, "no_ar": True}, self.coinbase]
+
+
+def _com_coinbase(api, settings, **estado: Any) -> None:
+    from crypto_traders.config import ExchangeCredentials
+
+    settings.coinbase = ExchangeCredentials(api_key="k", api_secret="s")
+    api.orq.mesa = MesaFalsa(**estado)
+
+
+async def test_coinbase_operando_mostra_taxa_da_conta_e_pares(api, settings):
+    _com_coinbase(api, settings)
+    corpo = (await api.http.get("/api/status")).json()
+    coinbase = {d["nome"]: d for d in corpo["dependencias"]}["coinbase"]
+    assert coinbase["estado"] == "operacional", coinbase
+    assert "taxa 0,600% da conta" in coinbase["detalhe"]
+    assert "todos os pares negociados listados" in coinbase["detalhe"]
+    assert api.sondas.chamadas["coinbase"] == 1
+
+
+async def test_coinbase_com_taxa_de_reserva_e_par_ausente_degrada(api, settings):
+    _com_coinbase(api, settings, origem_da_taxa="reserva", taxa="0.012", pares_ausentes=["X/USDC"])
+    corpo = (await api.http.get("/api/status")).json()
+    coinbase = {d["nome"]: d for d in corpo["dependencias"]}["coinbase"]
+    assert coinbase["estado"] == "degradado"
+    assert "de reserva" in coinbase["detalhe"]
+    assert "sem X/USDC (ficam só na Binance)" in coinbase["detalhe"]
+
+
+async def test_coinbase_fora_da_escolha_diz_o_motivo(api, settings):
+    _com_coinbase(api, settings, no_ar=False, motivo_fora="ultimo preco ha 400 s")
+    corpo = (await api.http.get("/api/status")).json()
+    coinbase = {d["nome"]: d for d in corpo["dependencias"]}["coinbase"]
+    assert coinbase["estado"] == "degradado"
+    assert "fora da escolha de compras: ultimo preco ha 400 s" in coinbase["detalhe"]
 
 
 async def test_sem_orquestrador_e_fora(sem_agentes):

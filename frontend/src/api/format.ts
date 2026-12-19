@@ -423,6 +423,24 @@ export function posicoesAbertas(posicoes: Position[], moeda: string): Position[]
   )
 }
 
+const NOME_DA_EXCHANGE: Record<string, string> = { binance: 'Binance', coinbase: 'Coinbase' }
+
+/**
+ * Onde a posicao esta (CRYP-118): "Binance", "Coinbase" ou, dividida,
+ * "Binance 0,5 · Coinbase 0,2". Sem `por_exchange` (so a de referencia
+ * operando), devolve null e a tela nao mostra nada a mais.
+ */
+export function exchangesDaPosicao(posicao: Position): string | null {
+  const partes = Object.entries(posicao.por_exchange ?? {}).filter(
+    ([, quantidade]) => toNumber(quantidade) > 0,
+  )
+  if (partes.length === 0) return null
+  const nome = (exchange: string) => NOME_DA_EXCHANGE[exchange] ?? exchange
+  const [unica] = partes
+  if (partes.length === 1 && unica) return nome(unica[0])
+  return partes.map(([exchange, quantidade]) => `${nome(exchange)} ${quantity(quantidade)}`).join(' · ')
+}
+
 // ---------------------------------------------------------------------------
 // Decisoes de exibicao extraidas do JSX
 // ---------------------------------------------------------------------------
@@ -582,6 +600,9 @@ export function alteracoesDeRisco(
     let aviso: string | undefined
     if (limpa && alvo === 'authorized_capital') {
       aviso = 'libera todo o patrimônio para operar, inclusive depósitos futuros, sem novo aval'
+    } else if (limpa && alvo === 'authorized_capital_coinbase') {
+      aviso =
+        'libera todo o saldo da Coinbase para operar, inclusive depósitos futuros, sem novo aval'
     } else if (limpa) {
       aviso = 'remove o teto: passa a valer só o que os outros limites permitirem'
     }

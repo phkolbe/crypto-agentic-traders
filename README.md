@@ -1,6 +1,6 @@
 # crypto-agentic-traders
 
-Agentes autônomos de negociação de criptomoedas na **Binance**, com **Risk
+Agentes autônomos de negociação de criptomoedas na **Binance** e na **Coinbase**, com **Risk
 Manager como guardião obrigatório** de toda ordem, backend em Python e dashboard
 em React + TypeScript.
 
@@ -78,8 +78,26 @@ documentação otimista.
 
 ## Escopo atual
 
-Opera **somente na Binance**. A Coinbase está na fase 5 do roadmap — o adapter
-`ccxt` já é genérico, então adicioná-la depois não mexe em código de agente.
+Opera na **Binance** e, com a chave no `.env`, também na **Coinbase** (CRYP-118,
+decisão D44 do cofre), as duas no mesmo processo:
+
+- **Compra** vai para onde estiver melhor na hora: o menor preço corrente mais a
+  taxa taker da conta, entre as exchanges que estão no ar, listam o par, têm
+  caixa autorizado e aceitam o tamanho da ordem. **Aumento de posição** vai para
+  a exchange onde a posição já está; se ela estiver fora do ar ou sem caixa, vale
+  a regra da compra nova.
+- **Venda, stop e alvo** saem da exchange onde o ativo está, decididos pelo preço
+  de lá.
+- **Capital autorizado e saldo de papel são por exchange** (telas Risco e
+  Configurações). Circuit breaker, exposição por ativo, vagas e limites por ordem
+  são globais, sobre a soma das contas.
+- **Estratégias e Radar** usam os candles da Binance (a exchange de referência);
+  o backtest não mudou.
+- **A Coinbase só opera em `dry_run` nesta entrega:** preço, pares, filtros e taxa
+  reais dela, broker de papel com saldo próprio, nenhuma ordem real. A chave é só
+  de leitura e serve para ler a taxa da conta; sem ela, ou se a leitura falhar, a
+  taxa é a de reserva (1,2%, a faixa mais cara da tabela pública). Sem a chave no
+  `.env`, o sistema segue só com a Binance e a tela **Status** diz isso.
 
 ## Requisitos
 
@@ -199,6 +217,11 @@ Duas fronteiras que não são óbvias, e por quê:
 - **`TRADING_MODE` é ambiente.** Ligar dinheiro real exige editar um arquivo no
   servidor e reiniciar o processo — duas travas que um clique no navegador não
   alcança.
+- **A chave da Coinbase é ambiente; o capital e o papel dela são negócio.**
+  `COINBASE__API_KEY` liga a Coinbase; quanto ela pode usar
+  (`authorized_capital_coinbase`) e o saldo de papel dela
+  (`paper_initial_balance_coinbase`) ficam no banco, editados nas telas Risco e
+  Configurações. Começam iguais aos da Binance.
 - **`EXCHANGE` é ambiente, mas a moeda de cotação é negócio.** A exchange está
   amarrada a qual credencial existe no arquivo; a moeda define o universo de
   pares negociáveis.

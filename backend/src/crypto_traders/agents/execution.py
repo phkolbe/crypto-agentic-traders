@@ -251,6 +251,7 @@ class ExecutionAgent(BaseAgent):
         self.log.info(
             "execution.sending",
             symbol=request.symbol,
+            exchange=str(request.exchange),
             side=str(request.side),
             quantity=str(request.quantity),
             mode=self._mode,
@@ -304,9 +305,15 @@ class ExecutionAgent(BaseAgent):
         filtro, o que a deixava passando `None` aqui em toda configuracao real.
         """
         broker = self._broker
-        if not isinstance(broker, MarketFilterSource):
+        filtro_em = getattr(broker, "market_filter_em", None)
+        if callable(filtro_em):
+            # Mesa de exchanges (CRYP-118): o filtro e o da exchange que vai
+            # executar -- o passo do lote da Binance nao vale na Coinbase.
+            market = filtro_em(str(request.exchange), request.symbol)
+        elif isinstance(broker, MarketFilterSource):
+            market = broker.market_filter(request.symbol)
+        else:
             return None
-        market = broker.market_filter(request.symbol)
         if market is None:
             return None
 

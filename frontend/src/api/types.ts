@@ -17,6 +17,8 @@ export interface Position {
   current_price: Money | null
   market_value: Money
   unrealized_pnl: Money
+  /** Quanto da posição está em cada exchange (CRYP-118); vazio = só a de referência. */
+  por_exchange?: Record<string, Money>
 }
 
 export interface Portfolio {
@@ -153,6 +155,15 @@ export interface Order {
   error: string | null
 }
 
+/** O portão de capital de uma conta (CRYP-118: um por exchange). */
+export interface CapitalExchange {
+  exchange: string
+  total_value: Money
+  authorized_capital: Money | null
+  unauthorized_value: Money
+  gate_active: boolean
+}
+
 /** Capital autorizado a operar, e quanto está parado esperando aval. */
 export interface CapitalStatus {
   total_value: Money
@@ -160,6 +171,8 @@ export interface CapitalStatus {
   unauthorized_value: Money
   gate_active: boolean
   quote_currency: string
+  /** Cada conta, quando mais de uma exchange opera. */
+  por_exchange?: CapitalExchange[]
 }
 
 export interface RiskConfig {
@@ -178,6 +191,7 @@ export interface RiskConfig {
   cooldown_seconds: number
   mvrv_max_percentile: number
   authorized_capital: Money | null
+  authorized_capital_coinbase: Money | null
   circuit_breaker_active: boolean
   circuit_breaker_reason: string | null
 }
@@ -206,6 +220,7 @@ export interface TradingConfig {
   discovery_exclude_assets: string[]
   discovery_refresh_hours: number
   paper_initial_balance: Money
+  paper_initial_balance_coinbase: Money
   paper_fee_pct: Money
   paper_slippage_pct: Money
   discovery_enabled: boolean

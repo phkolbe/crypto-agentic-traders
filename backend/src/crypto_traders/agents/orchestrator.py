@@ -19,14 +19,15 @@ from sqlalchemy import text
 
 from ..bus import EventBus, Topics, build_event_bus
 from ..business_config import install_business_config, update_trading_config
-from ..config import Settings, TradingSettings, get_settings
+from ..config import SUPPORTED_EXCHANGES, Settings, TradingSettings, get_settings
 from ..db.repositories import AuditLogRepository, RiskConfigRepository
 from ..db.session import get_engine, init_db, session_scope
 from ..discovery import DiscoveryResult
 from ..domain.enums import AgentState, TradingMode
 from ..domain.models import PortfolioSnapshot
-from ..exchanges import build_broker, build_market_data_source
+from ..exchanges import build_market_data_source, build_mesa
 from ..exchanges.base import Broker, MarketDataSource
+from ..exchanges.mesa import MesaDeExchanges
 from ..logging_setup import get_logger
 from ..notifications import Notifier, build_notifier
 from ..onchain import IDADE_MAXIMA_MVRV, OnChainProvider
@@ -189,6 +190,9 @@ class Orchestrator:
         self._watchdog: asyncio.Task[None] | None = None
         self._alert_listener: asyncio.Task[None] | None = None
         self._onchain_refresher: asyncio.Task[None] | None = None
+        self._mesa_task: asyncio.Task[None] | None = None
+        """Leitura do preco das exchanges adicionais (CRYP-118); so existe com mais
+        de uma exchange de execucao."""
         self.started_at: datetime | None = None
         self.sizing: SizingFeasibility | None = None
         self._sizing_alerted = False
@@ -336,11 +340,16 @@ class Orchestrator:
             self._source = build_market_data_source(
                 self.settings.exchange, testnet=self.settings.trading_mode is TradingMode.TESTNET
             )
-        self._broker = build_broker(self.settings)
+        # A mesa e o broker que os agentes veem: a conta de referencia (o broker
+        # de sempre) e, com chave e em dry_run, a da Coinbase (CRYP-118).
+        self._broker = build_mesa(self.settings)
 
         self.market_data = MarketDataAgent(
             self.bus, self._source, self.settings, on_universe_change=self._on_universe_change
         )
+        if self.mesa is not None:
+            # Preco recente da referencia para o roteador: o mesmo que decide stop.
+            self.mesa.definir_precos_da_referencia(self.market_data.precos_de_mercado)
         definir_fonte = getattr(self._broker, "set_price_source", None)
         if definir_fonte is not None:
             # Broker de papel: a ordem le o preco corrente no instante em que sai.
@@ -351,6 +360,8 @@ class Orchestrator:
         self.onchain = self._onchain_injetado or OnChainProvider(self.settings)
         self.risk_manager = RiskManagerAgent(self.bus, self.settings, onchain=self.onchain)
         self.risk_manager.definir_precos_de_mercado(self.market_data.precos_de_mercado)
+        if self.mesa is not None:
+            self.risk_manager.definir_mesa(self.mesa)
         # Passo e minimo do par vem do broker (catalogo ao vivo ou versionado): e
         # o que separa poeira invendavel de posicao que precisa de stop.
         filtros = getattr(self._broker, "market_filter", None)
@@ -400,6 +411,10 @@ class Orchestrator:
         self._onchain_refresher = asyncio.create_task(
             self._refresh_onchain_forever(), name="onchain-refresher"
         )
+        if self.mesa is not None and self.mesa.varias:
+            self._mesa_task = asyncio.create_task(
+                self._atualizar_mesa_sempre(), name="mesa-de-exchanges"
+            )
         self.started_at = datetime.now(UTC)
 
         async with session_scope(self.settings) as session:
@@ -409,6 +424,7 @@ class Orchestrator:
                 after={
                     "mode": str(self.settings.trading_mode),
                     "exchange": self.settings.exchange,
+                    "exchanges_de_execucao": list(self.settings.exchanges_de_execucao),
                     # Universo real, ja resolvido pela descoberta: registrar a
                     # config estatica gravaria uma lista vazia em "mar aberto".
                     "symbols": self.market_data.active_symbols,
@@ -750,6 +766,7 @@ class Orchestrator:
             await self.onchain.refresh_mvrv(force=True)
             await self.market_data.discover_symbols(force=True)
             await self.market_data.refresh()
+            await self._preparar_mesa()
             self._sync_paper_prices()
             snapshot = await self.portfolio.build_snapshot()
             self.risk_manager.observe_snapshot(snapshot)
@@ -858,7 +875,7 @@ class Orchestrator:
         # O watchdog sai primeiro: ele veria os agentes parando como mortos e os
         # reiniciaria. O listener de alertas fica ate os agentes pararem, para que
         # o que eles publicarem durante a drenagem ainda chegue ao operador.
-        await self._cancelar_tarefas_proprias(("_watchdog", "_onchain_refresher"))
+        await self._cancelar_tarefas_proprias(("_watchdog", "_onchain_refresher", "_mesa_task"))
 
         # Drenagem em paralelo, um prazo so para todos (`base.PRAZO_DRENAGEM_SEGUNDOS`,
         # dentro do `stop_grace_period`): o evento em processamento -- a ordem no
@@ -1188,6 +1205,9 @@ class Orchestrator:
         return {
             "mode": str(self.settings.trading_mode),
             "exchange": self.settings.exchange,
+            # Cada exchange de execucao e a sua saude; as que estao fora da execucao
+            # (sem chave, modo) aparecem com o motivo (CRYP-118).
+            "exchanges": self.estado_das_exchanges(),
             "symbols": self.market_data.active_symbols,
             "symbols_source": "descoberta" if self.market_data.discovery_enabled else "configurado",
             "strategies": self.strategy.strategy_names,
@@ -1725,6 +1745,65 @@ class Orchestrator:
                 continue
             self._conferir_entrega(title, resultados)
 
+    @property
+    def mesa(self) -> MesaDeExchanges | None:
+        """A mesa de exchanges, quando o broker e ela (montagens de teste injetam outro)."""
+        return self._broker if isinstance(self._broker, MesaDeExchanges) else None
+
+    def estado_das_exchanges(self) -> list[dict[str, Any]]:
+        """Cada exchange que o sistema conhece: as que operam e as que estao de fora."""
+        estado = self.mesa.estado() if self.mesa is not None else []
+        operando = {item["nome"] for item in estado}
+        for nome in sorted(SUPPORTED_EXCHANGES - operando):
+            estado.append(
+                {
+                    "nome": nome,
+                    "referencia": False,
+                    "no_ar": False,
+                    "operando": False,
+                    "motivo_fora": self.settings.motivo_fora_da_execucao(nome),
+                }
+            )
+        for item in estado:
+            item.setdefault("operando", True)
+        return estado
+
+    async def _preparar_mesa(self) -> None:
+        """Catalogo, taxa e o primeiro preco das exchanges adicionais, na subida.
+
+        Falha aqui nao impede a subida: a exchange fica fora do ar com o motivo, a
+        Binance segue operando, e o ciclo da mesa tenta de novo.
+        """
+        mesa = self.mesa
+        if mesa is None or not mesa.varias:
+            return
+        simbolos = list(self.market_data.active_symbols)
+        try:
+            await mesa.carregar(simbolos)
+            await mesa.atualizar_precos(simbolos)
+        except Exception as exc:  # pragma: no cover - a mesa ja trata o que conhece
+            log.warning("orchestrator.mesa_falhou_na_subida", error=str(exc))
+
+    async def _atualizar_mesa_sempre(self) -> None:
+        """Preco corrente das exchanges adicionais a cada ciclo do mercado.
+
+        Mesma cadencia do Market Data: o roteador compara preco de agora com preco
+        de agora. O catalogo e a taxa sao relidos uma vez por dia
+        (`mesa.RELEITURA_DO_CATALOGO`), ou ate a primeira leitura dar certo.
+        """
+        while True:
+            await asyncio.sleep(self.settings.trading.market_data_interval_seconds)
+            mesa = self.mesa
+            if mesa is None:
+                return
+            simbolos = list(self.market_data.active_symbols)
+            try:
+                if mesa.precisa_recarregar():
+                    await mesa.carregar(simbolos)
+                await mesa.atualizar_precos(simbolos)
+            except Exception as exc:
+                log.warning("orchestrator.mesa_falhou", error=str(exc))
+
     async def _refresh_onchain_forever(self) -> None:
         """Mantem a serie MVRV atualizada enquanto o sistema roda.
 
@@ -1956,13 +2035,19 @@ class Orchestrator:
         ("watchdog", "_watchdog", "_watch_health"),
         ("alert-listener", "_alert_listener", "_listen_alerts"),
         ("onchain-refresher", "_onchain_refresher", "_refresh_onchain_forever"),
+        ("mesa-de-exchanges", "_mesa_task", "_atualizar_mesa_sempre"),
     )
+
+    #: Tarefas que so existem em certas montagens: ausentes, nao contam como paradas.
+    OWN_TASKS_OPCIONAIS = frozenset({"_mesa_task"})
 
     def _own_tasks_alive(self) -> dict[str, bool]:
         """Quais tarefas do orquestrador estao de pe agora."""
         estado: dict[str, bool] = {}
         for nome, atributo, _ in self.OWN_TASKS:
             task: asyncio.Task[None] | None = getattr(self, atributo, None)
+            if task is None and atributo in self.OWN_TASKS_OPCIONAIS:
+                continue
             estado[nome] = task is not None and not task.done()
         return estado
 
