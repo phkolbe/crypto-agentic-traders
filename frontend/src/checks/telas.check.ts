@@ -39,6 +39,7 @@ import {
   paginaValida,
   parDoEvento,
   percent,
+  exchangesDaPosicao,
   posicoesAbertas,
   price,
   quantity,
@@ -755,6 +756,28 @@ verifica(
   posicoesAbertas([CAIXA_USDC, POSICAO_REAL], '').length === 1,
 )
 verifica('carteira vazia devolve lista vazia', posicoesAbertas([], 'USDC').length === 0)
+
+// CRYP-118: a posicao diz em que exchange esta.
+verifica(
+  'posicao sem por_exchange (so a Binance operando) nao ganha linha a mais',
+  exchangesDaPosicao(POSICAO_REAL) === null,
+)
+verifica(
+  'posicao toda numa exchange mostra so o nome dela',
+  exchangesDaPosicao({ ...POSICAO_REAL, por_exchange: { coinbase: '0.00005611' } }) === 'Coinbase',
+)
+verifica(
+  'posicao dividida mostra quanto esta em cada exchange',
+  exchangesDaPosicao({
+    ...POSICAO_REAL,
+    por_exchange: { binance: '0.00003', coinbase: '0.00002611' },
+  }) === `Binance ${quantity('0.00003')} · Coinbase ${quantity('0.00002611')}`,
+)
+verifica(
+  'exchange com quantidade zero nao aparece',
+  exchangesDaPosicao({ ...POSICAO_REAL, por_exchange: { binance: '0.00005611', coinbase: '0' } }) ===
+    'Binance',
+)
 
 verifica('percent de nulo e travessao', percent(null) === '—')
 // Estas duas exigiam "0,00 USDC" para nulo: era o defeito (telas.md, low

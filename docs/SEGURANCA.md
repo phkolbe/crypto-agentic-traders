@@ -92,6 +92,10 @@ provedor não serve — autoriza milhares de clientes e esvazia a proteção.
   dicts aninhados. É uma última linha de defesa: se um agente logar um dict de
   credenciais por descuido, nada vaza para o disco. O texto livre de exceções não
   é redigido.
+- A chave da Coinbase (`COINBASE__API_KEY`, `COINBASE__API_SECRET`, CRYP-118) é
+  criada **só com leitura**: nesta entrega ela lê a taxa da conta e nada mais, e a
+  Coinbase opera só em `dry_run`, com broker de papel. Nenhuma ordem sai para a
+  Coinbase; ligar ordem real lá é o caminho dos CRYP-106 a 112.
 - A credencial da exchange só entra pelo nome **com prefixo** (`BINANCE__API_KEY`,
   `BINANCE_TESTNET__API_KEY`). Até 10/11/2026 o modelo da credencial lia o
   ambiente sozinho, sem prefixo: um `API_SECRET` de qualquer outra ferramenta
@@ -1646,6 +1650,62 @@ arquivos de `src/` por caminho relativo, então `uv run pytest` da raiz do
 repositório falha com `FileNotFoundError` num teste dos 1.118. Rodar de dentro de
 `backend/` dá o verde. É fragilidade de arnês, não de produto — mas é do tipo que
 faz alguém concluir "a suíte está vermelha" e investigar a coisa errada.
+
+---
+
+## 18. Duas exchanges: o que muda no risco (CRYP-118)
+
+Com a chave da Coinbase no `.env`, Binance e Coinbase operam no mesmo processo
+(decisão D44). O guardião continua um só; o que muda é **de que conta** sai cada
+ordem.
+
+- **Limites globais, sobre a soma.** Circuit breaker, perda diária e semanal,
+  exposição por ativo, vagas de posição e teto por ordem olham o patrimônio das
+  duas contas somado. Uma queda na Coinbase arma a mesma trava que uma queda na
+  Binance.
+- **Capital autorizado por conta.** Cada exchange tem o seu teto
+  (`authorized_capital` para a Binance, `authorized_capital_coinbase` para a
+  Coinbase). O capital de trabalho é a soma dos dois tetos, e uma compra só gasta
+  o caixa autorizado **da conta que a paga**: sobra na Binance não financia compra
+  na Coinbase. O alerta de saldo não autorizado sai por exchange.
+- **Compra roteada pelo motor de risco, não pela execução.** A escolha da
+  exchange muda o tamanho da ordem (o caixa de uma conta paga) e o lote precisa
+  ver o caixa já gasto por uma aprovação anterior; por isso ela mora no
+  `RiskEngine` (`risk/roteamento.py`) e vai para `risk_events` com o custo de cada
+  exchange e o motivo de quem ficou de fora.
+- **Stop e alvo pelo preço de onde o ativo está.** Uma posição na Coinbase é
+  comparada com o preço corrente da Coinbase, que é o preço que a venda vai pegar.
+  Sem preço recente da Coinbase, a posição fica sem avaliação naquele retrato,
+  como já acontecia com a Binance (§12), e com o mesmo alerta.
+
+As arestas conhecidas, conferidas uma por uma:
+
+1. **O preço médio é um só por ativo.** O custo vem do histórico de trades, que não
+   separa por exchange. Uma posição dividida entre as duas contas (o que a regra
+   de aumento evita, mas um depósito externo produz) tem o stop comparado com o
+   médio combinado. Com a regra da âncora, o caso normal é a posição inteira numa
+   conta só.
+2. **Posição dividida sai em partes.** A venda de um sinal sai em uma ordem por
+   exchange. A saída de proteção sai pela exchange de maior saldo; o resto é outra
+   posição no retrato seguinte e passa pelo mesmo teste.
+3. **Coinbase fora do ar não recebe compra e não vende.** Três leituras de preço
+   seguidas com erro, ou o último preço com mais de 3 minutos, tiram a Coinbase da
+   escolha; a compra vai para a Binance. Uma venda para a Coinbase fora do ar
+   termina `failed` sem ordem criada, e a proteção tenta de novo no retrato
+   seguinte (o fluxo de §12 para saída recusada, com alerta).
+4. **Taxa de reserva.** Sem leitura da taxa da conta (chave ausente, erro), a
+   Coinbase entra com 1,2%, a faixa mais cara da tabela pública: errar para o lado
+   que tira compras da Coinbase, não para o que as atrai. A tela Status mostra de
+   onde veio a taxa e fica em "degradado" enquanto ela for a de reserva.
+5. **Taxa na cotação.** A Coinbase cobra a taxa em USDC, também na compra (compra
+   0,1 BTC, recebe 0,1 BTC e paga o valor mais a taxa); a Binance spot sem BNB
+   cobra a da compra no ativo recebido. O broker de papel de cada uma imita a sua.
+6. **Só `dry_run`.** O broker da Coinbase é de papel; a chave só lê. Em `testnet`
+   e `live` a Coinbase fica de fora com o motivo na tela Status. A consulta de
+   ordem por `clientOrderId` não existe na Coinbase pelo ccxt: o dia em que ela
+   enviar ordem real, uma ordem sem resposta vira desfecho desconhecido, nunca um
+   reenvio às cegas.
+7. **O papel recomeça a cada reinício**, nas duas contas, como já era na Binance.
 
 ---
 

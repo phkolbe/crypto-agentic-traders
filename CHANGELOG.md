@@ -7,6 +7,17 @@ Formato: uma seção `## [X.Y.Z] — AAAA-MM-DD` por tag e, no topo, `## [Não p
 e ainda não virou tag. Ao publicar, a seção `Não publicado` ganha o número e a data da tag; o teste
 `test_o_changelog_tem_a_versao_do_codigo` reprova uma versão do `pyproject.toml` sem seção aqui.
 
+## [Não publicado]
+
+- A Coinbase opera junto com a Binance (CRYP-118): cada compra vai para onde estiver mais barata com a taxa da
+  conta, o aumento de posição fica na exchange onde ela já está, e venda, stop e alvo saem de onde o ativo está.
+  Nesta versão a Coinbase opera só em simulação, com preço, pares e taxa reais dela.
+- Capital autorizado e saldo de papel por exchange, nas telas Risco e Configurações; os limites de risco e o
+  circuit breaker valem sobre a soma das contas.
+- A tela Status mostra a Coinbase: a taxa e de onde veio, os pares que ela lista e se o preço está em dia. Sem a
+  chave no `.env`, diz que o sistema segue só com a Binance.
+- No Dashboard, cada posição mostra em que exchange está.
+
 ## [0.6.1] — 2026-12-13
 
 - O MVRV volta a ficar em dia: a série vem da Coin Metrics, com o ponto de ontem. O bitcoin-data.com entregava o

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,6 +14,7 @@ from ..deps import config_write_lock, db_session, orchestrator_dep
 from ..schemas import (
     AuditEntryOut,
     CapitalAuthorizationIn,
+    CapitalExchangeOut,
     CapitalStatusOut,
     CircuitBreakerResetIn,
     RiskConfigIn,
@@ -60,6 +62,7 @@ async def update_risk_config(
         "max_order_notional": payload.clear_max_order_notional,
         "max_open_positions": payload.clear_max_open_positions,
         "authorized_capital": payload.clear_authorized_capital,
+        "authorized_capital_coinbase": payload.clear_authorized_capital_coinbase,
     }
     # Mandar um valor E pedir para apagar o mesmo campo e um pedido contraditorio.
     # Resolver isso sozinho era o pior caminho possivel: o `clear_*` sobrescrevia
@@ -122,9 +125,45 @@ async def get_capital_status(
     orchestrator: Orchestrator = Depends(orchestrator_dep),
 ) -> CapitalStatusOut:
     """Quanto capital esta autorizado a operar, e quanto espera aval."""
-    limits = orchestrator.risk_manager.configured_limits
+    return _capital(orchestrator, orchestrator.risk_manager.configured_limits)
+
+
+def _capital(orchestrator: Orchestrator, limits: Any) -> CapitalStatusOut:
+    """O portao de capital como a tela le: o global e, com varias exchanges, cada conta.
+
+    Relido na hora (e nao recebido de quem chamou): com o retrato mudando no meio,
+    a sobra calculada com um total velho diria "tudo autorizado" com o total acima.
+    """
     snapshot = orchestrator.risk_manager.last_snapshot
     total = snapshot.total_value if snapshot else Decimal(0)
+    quote = orchestrator.settings.trading.quote_currency
+    totais = orchestrator.risk_manager.totais_por_exchange()
+    if totais:
+        contas = [
+            CapitalExchangeOut(
+                exchange=nome,
+                total_value=valor,
+                authorized_capital=limits.capital_autorizado(nome),
+                unauthorized_value=(
+                    max(Decimal(0), valor - limits.capital_autorizado(nome))
+                    if limits.capital_autorizado(nome) is not None
+                    else Decimal(0)
+                ),
+                gate_active=limits.capital_autorizado(nome) is not None,
+            )
+            for nome, valor in totais.items()
+        ]
+        tetos = [c.authorized_capital for c in contas]
+        return CapitalStatusOut(
+            total_value=total,
+            authorized_capital=(
+                None if any(t is None for t in tetos) else sum(tetos, start=Decimal(0))
+            ),
+            unauthorized_value=sum((c.unauthorized_value for c in contas), start=Decimal(0)),
+            gate_active=any(c.gate_active for c in contas),
+            quote_currency=quote,
+            por_exchange=contas,
+        )
     autorizado = limits.authorized_capital
     return CapitalStatusOut(
         total_value=total,
@@ -133,7 +172,7 @@ async def get_capital_status(
             max(Decimal(0), total - autorizado) if autorizado is not None else Decimal(0)
         ),
         gate_active=autorizado is not None,
-        quote_currency=orchestrator.settings.trading.quote_currency,
+        quote_currency=quote,
     )
 
 
@@ -192,18 +231,7 @@ async def authorize_capital(
     # com `unauthorized_value=0` fixo, um retrato novo chegando no meio (um
     # deposito) fazia a resposta dizer "tudo autorizado" com o total acima do
     # autorizado.
-    snapshot = orchestrator.risk_manager.last_snapshot
-    total = snapshot.total_value if snapshot else Decimal(0)
-    autorizado = limits.authorized_capital
-    return CapitalStatusOut(
-        total_value=total,
-        authorized_capital=autorizado,
-        unauthorized_value=(
-            max(Decimal(0), total - autorizado) if autorizado is not None else Decimal(0)
-        ),
-        gate_active=limits.authorized_capital is not None,
-        quote_currency=orchestrator.settings.trading.quote_currency,
-    )
+    return _capital(orchestrator, limits)
 
 
 @router.post("/risk/circuit-breaker/reset", response_model=RiskConfigOut)

@@ -29,6 +29,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import httpx
@@ -119,6 +120,18 @@ async def sondar_binance(exchange_id: str, testnet: bool) -> str:
     try:
         if testnet:
             cliente.set_sandbox_mode(True)
+        await cliente.fetch_time()
+    finally:
+        await cliente.close()
+    return "o relógio do servidor respondeu"
+
+
+async def sondar_coinbase() -> str:
+    """O relogio publico da Coinbase Advanced Trade: sem chave, sem ordem."""
+    import ccxt.async_support as ccxt
+
+    cliente: Any = ccxt.coinbase({"enableRateLimit": False, "timeout": int(TIMEOUT_S * 1000)})
+    try:
         await cliente.fetch_time()
     finally:
         await cliente.close()
@@ -237,6 +250,65 @@ def _rotulo_binance(settings: Settings) -> str:
     return f"{nome} (dados de mercado, público)"
 
 
+ROTULO_COINBASE = "Coinbase Advanced Trade (preço real, ordens de papel)"
+
+
+async def checar_coinbase(settings: Settings, orchestrator: Any | None) -> Checagem:
+    """A Coinbase (CRYP-118): fora da execucao (com o motivo) ou a saude dela na mesa.
+
+    Sem chave nao e falha: a Coinbase so nao opera, e a tela diz que segue so a
+    Binance. Com chave, a sonda e o relogio publico e o detalhe vem da mesa -- a
+    taxa (da conta ou de reserva), os pares que ela lista e a idade do ultimo preco.
+    """
+    motivo = settings.motivo_fora_da_execucao("coinbase")
+    if motivo is not None:
+        return Checagem(
+            nome="coinbase",
+            rotulo="Coinbase Advanced Trade",
+            estado=NAO_CONFIGURADO,
+            detalhe=f"não opera: {motivo}",
+            verificado_em=datetime.now(UTC),
+            conta_no_geral=False,
+        )
+    checagem = await _medir("coinbase", ROTULO_COINBASE, sondar_coinbase)
+    mesa = getattr(orchestrator, "mesa", None)
+    estados = mesa.estado() if mesa is not None else []
+    estado = next((item for item in estados if item["nome"] == "coinbase"), None)
+    if estado is None:
+        return checagem
+    partes = [checagem.detalhe] if checagem.estado == FORA else []
+    taxa = Decimal(str(estado["taxa"])) * 100
+    origem = (
+        "da conta"
+        if estado["origem_da_taxa"] == "conta"
+        else "de reserva (sem leitura da conta)"
+    )
+    partes.append(f"taxa {taxa:.3f}% {origem}".replace(".", ","))
+    if estado["pares_listados"] is not None:
+        ausentes = estado["pares_ausentes"]
+        partes.append(
+            "todos os pares negociados listados"
+            if not ausentes
+            else f"sem {', '.join(ausentes)} (ficam só na Binance)"
+        )
+    if estado["no_ar"]:
+        partes.append("preço corrente em dia")
+    else:
+        partes.append(f"fora da escolha de compras: {estado['motivo_fora']}")
+    situacao = checagem.estado
+    if situacao == OPERACIONAL and (not estado["no_ar"] or estado["origem_da_taxa"] != "conta"):
+        situacao = DEGRADADO
+    return Checagem(
+        nome="coinbase",
+        rotulo=checagem.rotulo,
+        estado=situacao,
+        detalhe="; ".join(partes),
+        verificado_em=checagem.verificado_em,
+        latencia_ms=checagem.latencia_ms,
+        conta_no_geral=True,
+    )
+
+
 def _rotulo_banco(settings: Settings) -> str:
     return "Postgres" if settings.database_url.startswith("postgresql") else "SQLite"
 
@@ -300,6 +372,7 @@ async def checar_dependencias(settings: Settings, orchestrator: Any | None) -> l
             _rotulo_binance(settings),
             lambda: sondar_binance(settings.exchange, settings.trading_mode is TradingMode.TESTNET),
         ),
+        checar_coinbase(settings, orchestrator),
     ]
     if settings.event_bus == "redis":
         tarefas.append(_medir("redis", "Redis Streams", lambda: sondar_redis(settings.redis_url)))

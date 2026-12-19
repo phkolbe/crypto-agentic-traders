@@ -426,6 +426,26 @@ A ressalva é condicional e importa se a configuração mudar: com timeframe mai
 rápido ou mais estratégias (as três juntas dão 33 operações/mês), a disputa passa
 a ser frequente e alinhar os dois critérios deixa de ser cosmético.
 
+## Mesa de exchanges: Binance e Coinbase juntas (CRYP-118)
+
+O orquestrador não fala mais com um broker: fala com a **mesa**
+(`exchanges/mesa.py`, `MesaDeExchanges`), um `Broker` composto com uma conta por
+exchange, a de referência (Binance) primeiro. Com uma exchange só (sem a chave da
+Coinbase), a mesa tem uma conta e se comporta como o broker de antes.
+
+| Peça | Papel |
+|---|---|
+| `MesaDeExchanges` | Encaminha cada ordem para a conta da exchange dela; soma saldos e posições, com a divisão por exchange em `Position.por_exchange` |
+| `Praca` | Uma exchange: o broker dela (papel, para a Coinbase), o cliente ccxt de mercado, a taxa (da conta ou de reserva), o catálogo de pares e o último preço |
+| tarefa `mesa-de-exchanges` | Lê o preço corrente da Coinbase na mesma cadência do Market Data e relê catálogo e taxa a cada 24 h |
+| `risk/roteamento.py` | Lógica pura da escolha: compra pelo menor preço com taxa, aumento na exchange da posição, venda de onde o ativo está |
+
+A Binance continua a **exchange de referência**: dela vêm os candles das
+estratégias e do Radar, e o backtest só a conhece. Com `PortfolioState.contas`
+vazio, o motor de risco é exatamente o de antes, e por isso a paridade do backtest
+com a produção não mudou. Os riscos da operação com duas contas estão em
+`SEGURANCA.md` §18.
+
 ## Decisões que divergem do plano original
 
 | Plano | Implementado | Motivo |
@@ -436,7 +456,7 @@ a ser frequente e alinhar os dois critérios deixa de ser cosmético.
 | `pandas-ta` para indicadores | Indicadores próprios em pandas/numpy | `pandas-ta` não acompanha o pandas 3.0; e o Risk Manager exige cobertura de teste sobre cálculo próprio, não caixa-preta |
 | `vectorbt`/`backtrader` para backtest | Backtester próprio orientado a eventos | Reutiliza o **mesmo** Strategy Agent, Risk Manager e PaperBroker da produção — testa o código real, não uma reimplementação |
 | Celery/APScheduler | Loops `asyncio` no orquestrador | Um processo só; agendamento externo adicionaria infraestrutura sem ganho |
-| Coinbase no MVP | Somente Binance | Coinbase movida para a fase 5; o adapter `ccxt` já é genérico |
+| Coinbase no MVP | Binance e Coinbase no mesmo processo desde o CRYP-118, a Coinbase só em `dry_run` | Coinbase movida para a fase 5; voltou como mesa de exchanges (abaixo) |
 | Whitelist de pares sempre fixa | Lista de pares vazia ativa descoberta automática | Universo escolhido por liquidez, com a lista descoberta virando a whitelist efetiva e indo para o `audit_log` |
 | Alertas por Telegram | E-mail (SMTP) e WhatsApp (Meta Cloud API) | Canais que o operador de fato usa, cada um com liga/desliga na interface |
 | Recharts para os gráficos | Gráficos próprios em SVG (`components/Charts.tsx`) | Recharts e o que ele arrasta (lodash, d3-*, react-smooth, decimal.js-light) eram **60% do bundle** para desenhar três gráficos: 691 kB -> 268 kB ao sair |

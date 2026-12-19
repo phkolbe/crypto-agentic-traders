@@ -49,6 +49,7 @@ class PaperBroker(Broker):
         slippage_pct: Decimal = Decimal("0.0005"),
         simulated_exchange: str = "binance",
         preenche_limit_no_preco: bool = True,
+        taxa_na_cotacao: bool = False,
     ) -> None:
         self.quote_currency = quote_currency
         self.preenche_limit_no_preco = preenche_limit_no_preco
@@ -64,6 +65,11 @@ class PaperBroker(Broker):
         sistema so envia MARKET; isto e a cerca para o dia em que nao for assim.
         """
         self.fee_pct = fee_pct
+        self.taxa_na_cotacao = taxa_na_cotacao
+        """A taxa da compra sai na cotacao (`True`, como a Coinbase) ou no ativo
+        recebido (`False`, como a Binance spot sem BNB). Na Coinbase Advanced Trade
+        a taxa e sempre na cotacao: compra 0,1 BTC, recebe 0,1 BTC e paga o valor
+        mais a taxa em USDC (CRYP-118)."""
         self.slippage_pct = slippage_pct
         self.simulated_exchange = simulated_exchange
         """Qual exchange o simulador imita, para saber de quem sao os filtros.
@@ -211,7 +217,7 @@ class PaperBroker(Broker):
         # cotacao. Cobrando tudo na cotacao, o dry_run nunca passava pelo caminho
         # em que o saldo do ativo fica menor que `filled` -- e a contabilidade
         # so o veria no live (auditoria de 09/11/2026, H2 e M3).
-        if request.side is Side.BUY:
+        if request.side is Side.BUY and not self.taxa_na_cotacao:
             fee, fee_currency = quantidade * self.fee_pct, base
         else:
             fee, fee_currency = gross * self.fee_pct, quote
@@ -221,7 +227,10 @@ class PaperBroker(Broker):
         # Agent sem exercicio no dry_run. Nao memoriza: a exchange recusa ANTES
         # de criar a ordem, entao o `clientOrderId` continua livre e uma nova
         # tentativa (depois de um deposito, por exemplo) precisa poder acontecer.
-        if request.side is Side.BUY:
+        if request.side is Side.BUY and self.taxa_na_cotacao:
+            self._debit(quote, gross + fee)
+            self.credit(base, quantidade)
+        elif request.side is Side.BUY:
             self._debit(quote, gross)
             self.credit(base, quantidade - fee)
         else:

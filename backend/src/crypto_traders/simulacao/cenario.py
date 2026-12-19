@@ -240,6 +240,10 @@ class AgenteDeCenario:
     @property
     def broker(self) -> PaperBroker:
         broker = self.orquestrador._broker
+        mesa = getattr(self.orquestrador, "mesa", None)
+        if mesa is not None:
+            # O papel da exchange de referencia (a mesa so a embrulha).
+            broker = mesa.referencia.broker
         assert isinstance(broker, PaperBroker), "cenario so roda em dry_run"
         return broker
 

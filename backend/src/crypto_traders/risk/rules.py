@@ -27,6 +27,7 @@ from decimal import ROUND_DOWN, Decimal
 from ..config import RiskSettings
 from ..domain.enums import RiskDecision, SignalDirection
 from ..domain.models import RiskAssessment, Signal
+from .roteamento import ContaDeExchange, dividir_venda, escolher_compra
 
 #: Precisao de quantidade. A exchange aplica a sua propria (stepSize); arredondar
 #: para baixo aqui garante que nunca pedimos mais do que o permitido pelo limite.
@@ -73,6 +74,17 @@ class PortfolioState:
     viravam duas vendas do mesmo saldo.
     """
 
+    contas: list[ContaDeExchange] = field(default_factory=list)
+    """Uma conta por exchange de execucao (CRYP-118). VAZIO = uma exchange so.
+
+    Com contas, o capital de trabalho e a soma do de cada conta (cada uma com o seu
+    teto), a compra e roteada para uma delas (`roteamento.escolher_compra`) e paga
+    com o caixa DELA, e a venda sai de onde o ativo esta (`dividir_venda`). Os
+    limites que sao de risco -- exposicao por ativo, vagas, circuit breaker --
+    continuam sobre a soma (`positions`, `total_value`). Vazio e o caminho de
+    antes, e o do backtest: a paridade com a producao nao muda.
+    """
+
     def copy(self) -> PortfolioState:
         """Copia rasa com dicionarios proprios.
 
@@ -90,14 +102,19 @@ class PortfolioState:
             circuit_breaker_reason=self.circuit_breaker_reason,
             mvrv_percentile=self.mvrv_percentile,
             em_voo=dict(self.em_voo),
+            contas=[conta.copy() for conta in self.contas],
         )
 
     def working_value(self, authorized: Decimal | None) -> Decimal:
         """Patrimonio que o sistema pode dimensionar contra.
 
         Com portao ativo, e o menor entre o patrimonio real e o autorizado --
-        entao um deposito nao autorizado nao aumenta o tamanho das ordens.
+        entao um deposito nao autorizado nao aumenta o tamanho das ordens. Com
+        varias exchanges, e a soma do de cada conta, cada uma com o seu teto
+        (`authorized` e ignorado: o teto e por conta).
         """
+        if self.contas:
+            return sum((c.capital_de_trabalho() for c in self.contas), start=Decimal(0))
         if authorized is None:
             return self.total_value
         return min(self.total_value, authorized)
@@ -110,6 +127,10 @@ class PortfolioState:
         subtracao, o portao seria furado pela reciclagem: vender uma posicao e
         recomprar outra manteria a exposicao acima do autorizado.
         """
+        if self.contas:
+            # A ordem sai de UMA conta: o maximo que uma compra pode gastar e o
+            # maior caixa utilizavel entre elas. Qual conta paga, o roteador decide.
+            return max((c.caixa_utilizavel() for c in self.contas), default=Decimal(0))
         if authorized is None:
             return self.cash
         aplicado = self.total_value - self.cash
@@ -117,6 +138,8 @@ class PortfolioState:
 
     def unauthorized_value(self, authorized: Decimal | None) -> Decimal:
         """Quanto do patrimonio esta parado por falta de autorizacao."""
+        if self.contas:
+            return sum((c.nao_autorizado() for c in self.contas), start=Decimal(0))
         if authorized is None:
             return Decimal(0)
         return max(Decimal(0), self.total_value - authorized)
@@ -425,6 +448,25 @@ class RiskEngine:
         if reasons:
             return self._reject(signal, reasons, state)
 
+        roteamento: dict[str, object] | None = None
+        if state.contas:
+            # Varias exchanges: a compra vai para onde estiver melhor (ou para
+            # onde a posicao ja esta), e o tamanho cabe no caixa DAQUELA conta. O
+            # preco que dimensiona e o daquela exchange.
+            escolha = escolher_compra(
+                state.contas,
+                signal.symbol,
+                base,
+                notional,
+                limits.min_order_notional,
+                dust,
+            )
+            if escolha.exchange is None:
+                return self._reject(signal, [escolha.explicar()], state)
+            price = escolha.preco
+            notional = escolha.notional
+            roteamento = {**escolha.para_auditoria(), "explicacao": escolha.explicar()}
+
         quantity = (notional / price).quantize(QUANTITY_PRECISION, rounding=ROUND_DOWN)
         if quantity <= 0:
             return self._reject(signal, ["quantidade calculada arredondou para zero"], state)
@@ -436,6 +478,9 @@ class RiskEngine:
         stop_loss = price * (Decimal(1) - Decimal(str(limits.stop_loss_pct)))
         take_profit = price * (Decimal(1) + Decimal(str(limits.take_profit_pct)))
 
+        snapshot = self._snapshot(state, signal, base)
+        if roteamento is not None:
+            snapshot["roteamento"] = roteamento
         return RiskAssessment(
             signal_id=signal.id,
             decision=RiskDecision.APPROVED,
@@ -444,7 +489,7 @@ class RiskEngine:
             approved_notional=notional,
             stop_loss=stop_loss,
             take_profit=take_profit,
-            snapshot=self._snapshot(state, signal, base),
+            snapshot=snapshot,
         )
 
     # ------------------------------------------------------------------
@@ -472,6 +517,19 @@ class RiskEngine:
         if price <= 0:
             return self._reject(signal, ["preco de referencia invalido"], state)
 
+        snapshot = self._snapshot(state, signal, base) | {"closing": True}
+        if state.contas:
+            # A venda sai de onde o ativo esta. A soma das partes pode ficar abaixo
+            # da quantidade global (o que esta em voo e de uma conta que o global
+            # nao separa): vale a soma das partes, que e o que existe para vender.
+            partes = dividir_venda(state.contas, base, quantity)
+            if not partes:
+                return self._reject(
+                    signal, [f"nao ha posicao livre em {base} em nenhuma exchange"], state
+                )
+            quantity = sum(partes.values(), start=Decimal(0))
+            snapshot["vendas_por_exchange"] = {nome: str(q) for nome, q in partes.items()}
+
         # Sem cooldown, sem circuit breaker, sem notional minimo: fechar posicao
         # e sempre permitido. Uma trava que impede a saida deixa de ser protecao.
         return RiskAssessment(
@@ -482,7 +540,7 @@ class RiskEngine:
             approved_notional=quantity * price,
             stop_loss=None,
             take_profit=None,
-            snapshot=self._snapshot(state, signal, base) | {"closing": True},
+            snapshot=snapshot,
         )
 
     # ------------------------------------------------------------------
@@ -510,6 +568,21 @@ class RiskEngine:
             "asset_exposure": str(state.value_of(base)),
             "circuit_breaker_active": state.circuit_breaker_active,
             "mvrv_percentile": state.mvrv_percentile,
+            **(
+                {
+                    "contas": {
+                        c.nome: {
+                            "total": str(c.total),
+                            "caixa": str(c.caixa),
+                            "caixa_utilizavel": str(c.caixa_utilizavel()),
+                            "no_ar": c.no_ar,
+                        }
+                        for c in state.contas
+                    }
+                }
+                if state.contas
+                else {}
+            ),
             "limits": {
                 "max_order_notional": (
                     str(self.limits.max_order_notional)
@@ -520,6 +593,17 @@ class RiskEngine:
                     str(self.limits.authorized_capital)
                     if self.limits.authorized_capital is not None
                     else None
+                ),
+                **(
+                    {
+                        "authorized_capital_coinbase": (
+                            str(self.limits.authorized_capital_coinbase)
+                            if self.limits.authorized_capital_coinbase is not None
+                            else None
+                        )
+                    }
+                    if state.contas
+                    else {}
                 ),
                 "max_order_pct_portfolio": self.limits.max_order_pct_portfolio,
                 "max_asset_exposure_pct": self.limits.max_asset_exposure_pct,
@@ -557,6 +641,7 @@ def _apply_fill(
     quantity = assessment.approved_quantity or Decimal(0)
     notional = assessment.approved_notional or Decimal(0)
 
+    contas = {conta.nome: conta for conta in state.contas}
     if signal.direction is SignalDirection.FLAT:
         if notional < min_executable:
             # Saida aprovada e irrealizavel: nada de caixa, nada de vaga. So o
@@ -565,9 +650,24 @@ def _apply_fill(
             return
         state.cash += notional
         state.positions[base] = state.quantity_of(base) - quantity
+        preco = notional / quantity if quantity > 0 else Decimal(0)
+        for nome, parte in (assessment.snapshot.get("vendas_por_exchange") or {}).items():
+            conta = contas.get(nome)
+            if conta is None:
+                continue
+            parte = Decimal(str(parte))
+            conta.caixa += parte * preco
+            conta.posicoes[base] = conta.posicoes.get(base, Decimal(0)) - parte
     else:
         state.cash -= notional
         state.positions[base] = state.quantity_of(base) + quantity
+        roteamento = assessment.snapshot.get("roteamento") or {}
+        conta = contas.get(str(roteamento.get("exchange")))
+        if conta is not None:
+            # O caixa que pagou foi o DESTA conta: a proxima compra do lote tem de
+            # ver o que sobrou aqui, nao no total.
+            conta.caixa -= notional
+            conta.posicoes[base] = conta.posicoes.get(base, Decimal(0)) + quantity
 
     # Marca o cooldown: duas ordens no mesmo par dentro de um lote seriam
     # overtrading imediato, exatamente o que o cooldown existe para evitar.

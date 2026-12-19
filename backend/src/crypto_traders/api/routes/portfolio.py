@@ -40,6 +40,9 @@ def _to_out(row) -> PortfolioOut:
             current_price=Decimal(str(p["current_price"])) if p.get("current_price") else None,
             market_value=_market_value(p),
             unrealized_pnl=_unrealized(p),
+            por_exchange={
+                nome: Decimal(str(q)) for nome, q in (p.get("por_exchange") or {}).items()
+            },
         )
         for p in (row.positions or [])
     ]
