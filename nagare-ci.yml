@@ -1,0 +1,32 @@
+# Como o Nagare CI testa este projeto em casa. Formato: docs/formato.md, em phkolbe/nagare-ci.
+# O GitHub usa a sua própria receita, .github/workflows/ci.yml: mudou lá, muda aqui também.
+# Fica de fora daqui, e só o GitHub confere: a montagem da imagem Docker (arm64). O teste isolado de casa não tem Docker.
+projeto: Crypto
+trabalhos:
+  backend:
+    nome: Backend (ruff e pytest, com Postgres)
+    lugar: python 3.13
+    limite: 30
+    pasta: backend
+    variaveis:
+      POSTGRES_TEST_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/crypto_teste
+    servicos:
+      postgres:
+        imagem: postgres:16-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
+        variaveis:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: crypto_teste
+        pronto: pg_isready -U postgres
+    passos:
+      - baixar: uv sync --all-extras --locked
+      - conferir: uv run ruff check src tests
+      - testar: uv run pytest -q -rs
+  frontend:
+    nome: Telas (tipos, build e verificações)
+    lugar: node 22
+    limite: 30
+    pasta: frontend
+    passos:
+      - baixar: npm ci
+      - montar: npm run build
+      - conferir: npm run check
